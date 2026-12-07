@@ -23,3 +23,8 @@ request opened against it, on any branch.
   version heading to `CHANGELOG.md` publishes that version (see
   `.github/workflows/release.yaml`). Never push to `main` directly.
 - Every push to `dev` builds `ghcr.io/panagiotis1226/head-control:dev`.
+- GitHub Actions are pinned to a full commit with the release as a comment:
+  `uses: owner/action@<40-character commit> # vX.Y.Z`. Keep that form when adding or
+  updating an action; never use a bare tag such as `@v4`. Dependabot updates the pins.
+- A release needs a `## [x.y.z] — date` heading in `CHANGELOG.md`, with an
+  "Upgrade notes" block first when users have to do something.

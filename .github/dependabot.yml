@@ -1,0 +1,51 @@
+# Dependabot opens update pull requests; nothing is merged automatically.
+# Once a month, one grouped pull request per ecosystem, against dev (the
+# branch everything is tested on before it reaches main). CI and the
+# vulnerability scan run on each pull request.
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directory: /
+    target-branch: dev
+    schedule:
+      interval: monthly
+    groups:
+      go-modules:
+        patterns: ["*"]
+    ignore:
+      # Must stay on the exact version modernc.org/sqlite is built against;
+      # it moves together with sqlite, never on its own.
+      - dependency-name: modernc.org/libc
+
+  - package-ecosystem: npm
+    directory: /frontend
+    target-branch: dev
+    schedule:
+      interval: monthly
+    groups:
+      frontend:
+        patterns: ["*"]
+
+  # Keeps the commit-pinned actions (and their "# vX.Y.Z" comments) current.
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: dev
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]
+
+  # Base images in the Dockerfile.
+  - package-ecosystem: docker
+    directory: /
+    target-branch: dev
+    schedule:
+      interval: monthly
+    groups:
+      base-images:
+        patterns: ["*"]
+    ignore:
+      # Node majors are chosen by hand: only even-numbered releases become LTS.
+      - dependency-name: node
+        update-types: ["version-update:semver-major"]
