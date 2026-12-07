@@ -6,6 +6,27 @@ All notable changes to Head-Control are documented here. The format follows
 
 ## [Unreleased]
 
+### Security
+- The login rate limit could be bypassed by sending many requests at once (the limit was checked
+  before a failure was recorded). Attempts are now counted before the password is verified, the
+  request body is read first, and at most four password checks run at a time.
+- 20 failed logins per minute from anywhere no longer block every login, which let anyone lock
+  the administrator out. The limit is per client address (5/min; per /64 for IPv6; 20/min for
+  loopback/private addresses); a burst of failures only slows further failures down.
+- `X-Forwarded-For` is trusted only from the addresses in the new `TRUSTED_PROXIES` setting.
+  Before, any client connecting from a private or loopback address could choose its own address.
+  **If you run behind a reverse proxy, set `TRUSTED_PROXIES`** to its address or Docker network;
+  otherwise all visitors share one login limit (a log line points this out).
+- HTTP server read, write and idle timeouts; login request bodies are capped at 4 KiB.
+- `Strict-Transport-Security` is sent when `COOKIE_SECURE=true`. Plain-HTTP installs
+  (`COOKIE_SECURE=false`) are unchanged.
+- Built with Go 1.27 (1.25 is end-of-life and has unpatched standard-library vulnerabilities,
+  two of them reachable without logging in). All Go modules and frontend packages are on their
+  current releases: React 19.3, React Router 7.18.7, Vite 8, Tailwind 4, TypeScript 7; the YAML
+  parser moved from the archived `gopkg.in/yaml.v3` to the maintained `go.yaml.in/yaml/v4`.
+  Images build on Node 26 and distroless Debian 13.
+- CI runs `govulncheck` and `pnpm audit` and fails on known vulnerabilities.
+
 ### Changed
 - Releases publish themselves: merging a new `CHANGELOG.md` version to `main` builds the image,
   tags the commit and creates the GitHub Release. Pushing a `v*` tag by hand still works.

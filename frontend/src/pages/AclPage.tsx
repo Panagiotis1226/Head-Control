@@ -228,7 +228,7 @@ export function AclPage() {
         <div className="min-w-0 space-y-3">
           <div
             ref={editorHost}
-            className="overflow-hidden rounded-lg border border-slate-200 bg-white dark:border-slate-700 [&_.cm-editor]:bg-white dark:[&_.cm-editor]:bg-slate-900 dark:[&_.cm-content]:text-slate-100 dark:[&_.cm-gutters]:border-slate-700 dark:[&_.cm-gutters]:bg-slate-800 dark:[&_.cm-gutters]:text-slate-500"
+            className="overflow-hidden rounded-lg border border-slate-200 bg-white dark:border-slate-700 [&_.cm-editor]:bg-white dark:[&_.cm-editor]:bg-slate-900 dark:[&_.cm-content]:text-slate-100 dark:[&_.cm-gutters]:border-slate-700! dark:[&_.cm-gutters]:bg-slate-800! dark:[&_.cm-gutters]:text-slate-500!"
           />
           {isLoading && <p className="text-sm text-slate-500">Loading policy…</p>}
 
@@ -266,7 +266,7 @@ export function AclPage() {
               <button
                 key={s.label}
                 onClick={() => insertSnippet(s.text)}
-                className="rounded border border-slate-200 px-2 py-0.5 text-xs text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                className="rounded-sm border border-slate-200 px-2 py-0.5 text-xs text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
               >
                 {s.label}
               </button>
@@ -283,7 +283,7 @@ export function AclPage() {
           ) : (
             <ul className="max-h-[50vh] space-y-1.5 overflow-y-auto text-xs">
               {(versions ?? []).map((v) => (
-                <li key={v.id} className="rounded border border-slate-200 px-2 py-1.5 dark:border-slate-700">
+                <li key={v.id} className="rounded-sm border border-slate-200 px-2 py-1.5 dark:border-slate-700">
                   <div className="flex items-center justify-between gap-1">
                     <span className="font-medium">#{v.id}</span>
                     <Badge tone={v.source === "ui" ? "blue" : "gray"}>
@@ -323,7 +323,7 @@ export function AclPage() {
                   : "The mounted policy file is replaced atomically; you must reload headscale manually afterwards."
                 : "In database mode changes apply and push to nodes immediately."}
             </p>
-            <label className="block space-y-1">
+            <label className="block [&>*+*]:mt-1">
               <span className="text-xs font-medium text-slate-500">Comment (optional, for history)</span>
               <Input value={comment} onChange={(e) => setComment(e.target.value)} placeholder="e.g. allow ci runners to reach the registry" />
             </label>
@@ -449,7 +449,7 @@ function DiffModal({
         {!loaded && <p className="text-sm text-slate-500">Loading diff…</p>}
         <div
           ref={host}
-          className="max-h-[55vh] overflow-auto rounded border border-slate-200 text-xs dark:border-slate-700 [&_.cm-editor]:bg-white dark:[&_.cm-editor]:bg-slate-900 dark:[&_.cm-content]:text-slate-100"
+          className="max-h-[55vh] overflow-auto rounded-sm border border-slate-200 text-xs dark:border-slate-700 [&_.cm-editor]:bg-white dark:[&_.cm-editor]:bg-slate-900 dark:[&_.cm-content]:text-slate-100"
         />
         <div className="flex justify-end gap-2">
           <Button onClick={onClose}>Close</Button>

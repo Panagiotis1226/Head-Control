@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"os"
 
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v4"
 
 	"github.com/panagiotis1226/head-control/internal/dnsrecords"
 	"github.com/panagiotis1226/head-control/internal/store"

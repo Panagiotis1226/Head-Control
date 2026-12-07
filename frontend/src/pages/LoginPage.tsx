@@ -32,9 +32,9 @@ export function LoginPage({ onLoggedIn }: { onLoggedIn: (csrf: string) => void }
         </div>
         <form
           onSubmit={submit}
-          className="space-y-4 rounded-lg border border-slate-200 bg-white p-6 shadow-sm dark:border-slate-700 dark:bg-slate-900"
+          className="space-y-4 rounded-lg border border-slate-200 bg-white p-6 shadow-xs dark:border-slate-700 dark:bg-slate-900"
         >
-          <label className="block space-y-1">
+          <label className="block [&>*+*]:mt-1">
             <span className="text-sm font-medium text-slate-700 dark:text-slate-200">Admin password</span>
             <Input
               type="password"

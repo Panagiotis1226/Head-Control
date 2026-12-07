@@ -1,6 +1,31 @@
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
+@import "tailwindcss";
+
+/* Dark mode is toggled by a "dark" class on <html> (see Layout.tsx). */
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  /* Neutral surface scale used across the app; dark mode flips via class. */
+  --color-surface: #ffffff;
+  --color-surface-muted: #f8fafc;
+  --color-surface-dark: #0b1120;
+  --color-surface-dark-muted: #111a2e;
+}
+
+/* Keep the defaults the UI was designed against (Tailwind 3 behaviour):
+   light grey borders unless a colour is given, pointer cursor on buttons. */
+@layer base {
+  *,
+  ::after,
+  ::before,
+  ::backdrop,
+  ::file-selector-button {
+    border-color: var(--color-gray-200, currentcolor);
+  }
+  button:not(:disabled),
+  [role="button"]:not(:disabled) {
+    cursor: pointer;
+  }
+}
 
 /* CodeMirror needs a height and inherits the app font elsewhere. */
 .cm-editor {

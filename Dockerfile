@@ -3,15 +3,16 @@
 # frontend embedded (BUILDPLATFORM everywhere = no QEMU during compilation);
 # stage 3 is distroless/static with a nonroot user.
 
-FROM --platform=$BUILDPLATFORM node:22-alpine AS frontend
+FROM --platform=$BUILDPLATFORM node:26-alpine AS frontend
 WORKDIR /app
-RUN corepack enable
 COPY frontend/package.json frontend/pnpm-lock.yaml ./
+# Node no longer bundles corepack; install the exact pnpm that package.json pins.
+RUN npm install -g "$(node -p "require('./package.json').packageManager")"
 RUN pnpm install --frozen-lockfile
 COPY frontend/ ./
 RUN pnpm build
 
-FROM --platform=$BUILDPLATFORM golang:1.25-alpine AS backend
+FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS backend
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
@@ -30,7 +31,7 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
 # cannot create its SQLite database.
 RUN mkdir -p /data-seed
 
-FROM gcr.io/distroless/static-debian12:nonroot
+FROM gcr.io/distroless/static-debian13:nonroot
 COPY --from=backend /head-control /head-control
 COPY --from=backend --chown=nonroot:nonroot /data-seed /data
 VOLUME /data

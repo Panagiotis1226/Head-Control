@@ -806,7 +806,7 @@ function NodeDetail({
               <NodeBadges n={n} />
             </div>
           </div>
-          <button onClick={onClose} className="rounded p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800">
+          <button onClick={onClose} className="rounded-sm p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800">
             ✕
           </button>
         </div>
@@ -937,9 +937,9 @@ function AddDeviceWizard({ publicServerUrl, onClose }: { publicServerUrl: string
           <button
             key={value}
             onClick={() => setTab(value)}
-            className={`flex-1 rounded px-3 py-1.5 text-sm font-medium ${
+            className={`flex-1 rounded-sm px-3 py-1.5 text-sm font-medium ${
               tab === value
-                ? "bg-white text-slate-900 shadow dark:bg-slate-700 dark:text-slate-100"
+                ? "bg-white text-slate-900 shadow-sm dark:bg-slate-700 dark:text-slate-100"
                 : "text-slate-500"
             }`}
           >

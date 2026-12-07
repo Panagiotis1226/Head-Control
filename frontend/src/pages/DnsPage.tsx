@@ -291,7 +291,7 @@ function RecordsCard({ data }: { data: ReturnType<typeof useDns>["data"] }) {
                   setDirty(true);
                 }}
                 disabled={!data.recordsWritable}
-                className="rounded p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950"
+                className="rounded-sm p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950"
                 aria-label="Delete record"
               >
                 ✕

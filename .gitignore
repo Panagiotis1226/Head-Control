@@ -6,6 +6,7 @@
 # Frontend
 frontend/node_modules/
 frontend/dist/
+frontend/*.tsbuildinfo
 
 # Embedded build output (placeholder is committed, real build is not)
 internal/webui/dist/assets/

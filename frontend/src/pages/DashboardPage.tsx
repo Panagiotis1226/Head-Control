@@ -148,7 +148,7 @@ function StatTile({
   return (
     <Link
       to={to}
-      className="block rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+      className="block rounded-lg focus:outline-hidden focus-visible:ring-2 focus-visible:ring-indigo-500"
     >
       <Card className="h-full transition-colors hover:border-indigo-300 dark:hover:border-indigo-600">
         <p

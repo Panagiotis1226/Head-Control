@@ -201,8 +201,8 @@ export function AclsBetaPage() {
                 key={t.id}
                 onClick={() => setTab(t.id)}
                 className={cn(
-                  "flex flex-1 items-center justify-center gap-1.5 rounded px-3 py-1.5 text-sm font-medium",
-                  tab === t.id ? "bg-white text-slate-900 shadow dark:bg-slate-700 dark:text-slate-100" : "text-slate-500",
+                  "flex flex-1 items-center justify-center gap-1.5 rounded-sm px-3 py-1.5 text-sm font-medium",
+                  tab === t.id ? "bg-white text-slate-900 shadow-sm dark:bg-slate-700 dark:text-slate-100" : "text-slate-500",
                 )}
               >
                 {t.label}
@@ -225,7 +225,7 @@ export function AclsBetaPage() {
       )}
 
       {dirty && (
-        <div className="fixed inset-x-0 bottom-12 z-20 border-t border-slate-200 bg-white/95 px-4 py-3 backdrop-blur dark:border-slate-700 dark:bg-slate-900/95 md:bottom-0 md:left-56">
+        <div className="fixed inset-x-0 bottom-12 z-20 border-t border-slate-200 bg-white/95 px-4 py-3 backdrop-blur-sm dark:border-slate-700 dark:bg-slate-900/95 md:bottom-0 md:left-56">
           <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3">
             <div className="text-sm">
               <span className="font-medium">

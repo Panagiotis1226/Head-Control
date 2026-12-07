@@ -145,7 +145,7 @@ function Section({
   const [userOpen, setOpen] = useState<boolean | null>(null);
   const open = userOpen ?? count > 0;
   return (
-    <section className="rounded-lg border border-slate-200 bg-white shadow-sm dark:border-slate-700 dark:bg-slate-900">
+    <section className="rounded-lg border border-slate-200 bg-white shadow-xs dark:border-slate-700 dark:bg-slate-900">
       <header className="flex items-center gap-2 px-3 py-2.5">
         <button
           type="button"
@@ -184,7 +184,7 @@ function Switch({ checked, disabled, onChange, label }: { checked: boolean; disa
         checked ? "bg-indigo-600" : "bg-slate-300 dark:bg-slate-600",
       )}
     >
-      <span className={cn("inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform", checked ? "translate-x-4" : "translate-x-0.5")} />
+      <span className={cn("inline-block h-4 w-4 transform rounded-full bg-white shadow-sm transition-transform", checked ? "translate-x-4" : "translate-x-0.5")} />
     </button>
   );
 }
@@ -566,7 +566,7 @@ function GrantEditor({ initial, ctx, onSave, onClose }: EditorProps) {
           rows={5}
           spellCheck={false}
           placeholder={'{"tailscale.com/cap/drive": [{"shares": ["*"], "access": "rw"}]}'}
-          className="w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-100"
+          className="w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-hidden focus:ring-1 focus:ring-indigo-500 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-100"
         />
       </Field>
     </EditorShell>

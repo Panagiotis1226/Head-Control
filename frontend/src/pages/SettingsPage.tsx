@@ -54,9 +54,9 @@ export function SettingsPage() {
           <button
             key={value}
             onClick={() => setTab(value)}
-            className={`flex-1 rounded px-3 py-1.5 text-sm font-medium ${
+            className={`flex-1 rounded-sm px-3 py-1.5 text-sm font-medium ${
               tab === value
-                ? "bg-white text-slate-900 shadow dark:bg-slate-700 dark:text-slate-100"
+                ? "bg-white text-slate-900 shadow-sm dark:bg-slate-700 dark:text-slate-100"
                 : "text-slate-500"
             }`}
           >
@@ -364,7 +364,7 @@ function AdvancedTab() {
           </Button>
         </div>
         {dryRunChanges !== null && (
-          <ul className="mt-3 max-h-48 space-y-0.5 overflow-y-auto rounded bg-slate-50 p-2 font-mono text-xs dark:bg-slate-800">
+          <ul className="mt-3 max-h-48 space-y-0.5 overflow-y-auto rounded-sm bg-slate-50 p-2 font-mono text-xs dark:bg-slate-800">
             {dryRunChanges.length === 0 ? <li>no changes needed</li> : dryRunChanges.map((c, i) => <li key={i}>{c}</li>)}
           </ul>
         )}
