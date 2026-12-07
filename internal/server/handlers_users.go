@@ -35,7 +35,7 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	user, err := s.hs.CreateUser(r.Context(), req)
-	cli := fmt.Sprintf("headscale users create %s", req.Name)
+	cli := fmt.Sprintf("headscale users create %s", shq(req.Name))
 	if err != nil {
 		s.audit(store.AuditEntry{Action: "user.create", TargetName: req.Name, Outcome: "error", Error: err.Error(), CLI: cli})
 		writeUpstreamErr(w, err)
@@ -58,7 +58,7 @@ func (s *Server) handleRenameUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	user, err := s.hs.RenameUser(r.Context(), id, req.NewName)
-	cli := fmt.Sprintf("headscale users rename --identifier %s %s", id, req.NewName)
+	cli := fmt.Sprintf("headscale users rename --identifier %s %s", shq(id), shq(req.NewName))
 	if err != nil {
 		s.audit(store.AuditEntry{Action: "user.rename", TargetType: "user", TargetID: id, Outcome: "error", Error: err.Error(), CLI: cli})
 		writeUpstreamErr(w, err)
@@ -76,7 +76,7 @@ func (s *Server) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 		name = users[0].Name
 	}
 	err := s.hs.DeleteUser(r.Context(), id)
-	cli := fmt.Sprintf("headscale users destroy --identifier %s", id)
+	cli := fmt.Sprintf("headscale users destroy --identifier %s", shq(id))
 	if err != nil {
 		s.audit(store.AuditEntry{Action: "user.delete", TargetType: "user", TargetID: id, TargetName: name, Outcome: "error", Error: err.Error(), CLI: cli})
 		writeUpstreamErr(w, err)

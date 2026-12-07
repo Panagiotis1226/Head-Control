@@ -119,6 +119,7 @@ misconfiguration fails loudly with an explanation, not silently.
 | `HEADSCALE_URL` | ✔ | — | How this container reaches headscale (e.g. `http://headscale:8080`) |
 | `HEADSCALE_API_KEY` (or `_FILE`) | ✔ | — | From `headscale apikeys create` |
 | `ADMIN_PASSWORD_HASH` or `ADMIN_PASSWORD` (or `ADMIN_PASSWORD_FILE`) | ✔ | — | UI login; bcrypt hash preferred (`hash-password` subcommand). **Single-quote the hash in `.env`** (`'$2b$10$…'`) — compose interpolates `$` |
+| `ADMIN_PASSWORD_MIN_LENGTH` | | `0` (off) | Refuse to start when a plaintext `ADMIN_PASSWORD` is shorter than this many characters. Cannot check `ADMIN_PASSWORD_HASH` |
 | `PUBLIC_SERVER_URL` | | `HEADSCALE_URL` | Client-facing URL used in copyable `tailscale up` commands |
 | `LISTEN_ADDR` | | `:8000` | Bind address |
 | `BASE_PATH` | | `/` | Serve under a sub-path (e.g. `/admin`) — runtime, no rebuild |

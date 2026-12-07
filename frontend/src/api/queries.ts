@@ -297,7 +297,7 @@ export const checkPolicy = (policy: string) =>
   post<{ valid: boolean }>("/api/policy/check", { policy });
 
 export const useSavePolicy = () =>
-  useInvalidating([["policy"], ["policy-model"], ["policy-versions"]], (v: { policy: string; comment?: string }) =>
+  useInvalidating([["policy"], ["policy-model"], ["policy-versions"]], (v: { policy: string; comment?: string; baseHash?: string }) =>
     put<PolicySaveResult>("/api/policy", v),
   );
 

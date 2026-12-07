@@ -4,10 +4,10 @@
 
 | Secret | Where | Notes |
 |---|---|---|
-| Headscale API key | Head-Control container env (server-side only) | Never sent to the browser — the browser talks only to Head-Control, same-origin. This is the key design difference from localStorage-based headscale UIs. |
-| Admin password | Env var; bcrypt hash recommended (`hash-password` subcommand) | Plaintext comparison is constant-time; hash keeps the password out of `docker inspect`. `_FILE` variants support compose secrets. |
+| Headscale API key | Head-Control container env (server-side only) | Never sent to the browser — the browser talks only to Head-Control, same-origin. This is the key design difference from localStorage-based headscale UIs. A startup warning is logged when `HEADSCALE_URL` is plain http to a host that looks public. |
+| Admin password | Env var; bcrypt hash recommended (`hash-password` subcommand) | Plaintext comparison is constant-time; hash keeps the password out of `docker inspect`. `_FILE` variants support compose secrets. No minimum length is enforced unless you set `ADMIN_PASSWORD_MIN_LENGTH`. |
 | Session tokens | Browser cookie + SHA-256 in SQLite | `__Host-` prefixed, `Secure`, `HttpOnly`, `SameSite=Lax` (plain name and no `Secure` with `COOKIE_SECURE=false`); revocable server-side; end after 12h without use and at most 7 days after login. |
-| Pre-auth / API key secrets | Shown once at creation, never stored | Headscale bcrypt-hashes them at rest (0.28+); Head-Control's audit log records metadata only. |
+| Pre-auth / API key secrets | Shown once at creation, never stored | Headscale bcrypt-hashes them at rest (0.28+); Head-Control's audit log records metadata only. Registration auth IDs are stored shortened. |
 
 ## Login hardening
 
@@ -43,7 +43,7 @@ With `COOKIE_SECURE=true` (the default) responses carry `Strict-Transport-Securi
 ## Container hardening
 
 Built with a supported Go release; CI fails when the toolchain, a Go module or a shipped frontend
-package has a known vulnerability (`govulncheck`, `pnpm audit`).
+package has a known vulnerability (`govulncheck`, `pnpm audit`); the same scan runs weekly on `main`.
 Distroless static image (no shell, no package manager), runs as `nonroot` (uid 65532), works with
 `read_only: true` (all writes go to `/data` or explicitly mounted files, using same-directory temp
 files + atomic rename). No capabilities needed.

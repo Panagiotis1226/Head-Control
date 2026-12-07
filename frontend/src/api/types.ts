@@ -120,6 +120,8 @@ export interface AuditEntry {
 
 export interface PolicyState {
   policy: string;
+  /** Hash of `policy`; sent back as baseHash so a stale save is refused. */
+  hash: string;
   updatedAt?: string;
   mode: "unknown" | "database" | "file";
   writable: boolean;

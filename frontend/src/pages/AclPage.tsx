@@ -19,7 +19,7 @@ import {
 } from "../api/queries";
 import type { PolicyVersion } from "../api/types";
 import { PageHeader } from "../components/Layout";
-import { CliHint, Code, PolicyReloadPending, errorText } from "../components/common";
+import { CliHint, Code, ConfirmDialog, PolicyReloadPending, errorText } from "../components/common";
 import { Badge, Button, Card, Input, Modal, cn, useToast } from "../components/ui";
 import { relativeTime } from "../lib/format";
 
@@ -93,6 +93,10 @@ export function AclPage() {
   const [comment, setComment] = useState("");
   const [diffVersion, setDiffVersion] = useState<PolicyVersion | null>(null);
   const loadedHash = useRef<string>("");
+  // Hash of the server policy the editor content is based on; sent with a
+  // save so the server can refuse it when the policy changed in the meantime.
+  const baseHash = useRef<string>("");
+  const [conflict, setConflict] = useState(false);
 
   // Mount the editor once.
   useEffect(() => {
@@ -135,6 +139,7 @@ export function AclPage() {
       loadedHash.current = state.policy;
       setDirty(false);
     }
+    if (!dirty && state.policy === view.state.doc.toString()) baseHash.current = state.hash;
   }, [state, dirty]);
 
   const doc = () => viewRef.current?.state.doc.toString() ?? "";
@@ -155,18 +160,21 @@ export function AclPage() {
     }
   };
 
-  const doSave = async () => {
+  // overwrite: save even though the policy changed since it was loaded.
+  const doSave = async (overwrite = false) => {
     // check is a mandatory gate before every save.
     if (!(await runCheck())) {
       setSaveModal(false);
+      setConflict(false);
       toast.error("Validation failed — fix the policy and try again");
       return;
     }
     save.mutate(
-      { policy: doc(), comment: comment || undefined },
+      { policy: doc(), comment: comment || undefined, baseHash: overwrite ? undefined : baseHash.current || undefined },
       {
         onSuccess: (res) => {
           setSaveModal(false);
+          setConflict(false);
           setComment("");
           setDirty(false);
           if (res.warning) {
@@ -180,7 +188,16 @@ export function AclPage() {
           }
           refetch();
         },
-        onError: (e) => toast.error("Save failed", errorText(e)),
+        onError: (e) => {
+          if (e instanceof ApiError && e.status === 409 && e.code === "conflict") {
+            // Keep the editor content; let the admin decide.
+            setSaveModal(false);
+            setConflict(true);
+            return;
+          }
+          setConflict(false);
+          toast.error("Save failed", errorText(e));
+        },
       },
     );
   };
@@ -313,6 +330,29 @@ export function AclPage() {
         </Card>
       </div>
 
+      {conflict && (
+        <ConfirmDialog
+          title="The policy changed since you loaded it"
+          danger
+          confirmLabel="Overwrite with my version"
+          busy={save.isPending || checking}
+          message={
+            <>
+              <p>
+                It was changed somewhere else in the meantime — another tab or admin, ACLs Beta, or the
+                headscale CLI. Nothing has been saved, and your text is still in the editor.
+              </p>
+              <p className="mt-2">
+                Overwriting replaces that change with your version. To look at it first, cancel: it is
+                the newest entry under History, where <strong>diff</strong> compares it with your text.
+              </p>
+            </>
+          }
+          onCancel={() => setConflict(false)}
+          onConfirm={() => doSave(true)}
+        />
+      )}
+
       {saveModal && state && (
         <Modal title="Save policy" onClose={() => setSaveModal(false)}>
           <div className="space-y-3 text-sm">
@@ -331,7 +371,7 @@ export function AclPage() {
             </label>
             <div className="flex justify-end gap-2">
               <Button onClick={() => setSaveModal(false)}>Cancel</Button>
-              <Button variant="primary" loading={save.isPending || checking} onClick={doSave}>
+              <Button variant="primary" loading={save.isPending || checking} onClick={() => doSave()}>
                 Check &amp; save
               </Button>
             </div>

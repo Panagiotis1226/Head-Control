@@ -513,6 +513,26 @@ func TestSelfLockoutGuard(t *testing.T) {
 	}
 	resp.Body.Close()
 
+	// Addressing the same key by id must not skip the guard.
+	resp = env.do("POST", "/api/hs/apikeys/expire", map[string]any{"id": "77"}, true)
+	if resp.StatusCode != 409 {
+		t.Fatalf("expire by id: expected 409 self-lockout guard, got %d", resp.StatusCode)
+	}
+	resp.Body.Close()
+	env.fake.Mu.Lock()
+	expired := env.fake.APIKeys[len(env.fake.APIKeys)-1].Expiration != nil
+	env.fake.APIKeys = append(env.fake.APIKeys, &hsclient.APIKey{ID: "78", Prefix: "other", CreatedAt: &now})
+	env.fake.Mu.Unlock()
+	if expired {
+		t.Fatal("the UI's own key was expired despite the guard")
+	}
+	// Another key by id is expired without ceremony.
+	resp = env.do("POST", "/api/hs/apikeys/expire", map[string]any{"id": "78"}, true)
+	if resp.StatusCode != 200 {
+		t.Fatalf("expire another key by id: got %d", resp.StatusCode)
+	}
+	resp.Body.Close()
+
 	resp = env.do("POST", "/api/hs/apikeys/expire", map[string]any{"prefix": "uipfx", "confirmSelfLockout": true}, true)
 	if resp.StatusCode != 200 {
 		body, _ := io.ReadAll(resp.Body)
@@ -601,7 +621,7 @@ func TestRegistrationHandoffs(t *testing.T) {
 	out := decode[struct {
 		Handoffs []store.Handoff `json:"handoffs"`
 	}](t, resp)
-	if len(out.Handoffs) != 1 || out.Handoffs[0].AuthID != "hskey-reg-xyz123" || out.Handoffs[0].Status != "ok" {
+	if len(out.Handoffs) != 1 || out.Handoffs[0].AuthID != "hskey-reg-xyz…" || out.Handoffs[0].Status != "ok" {
 		t.Fatalf("unexpected handoffs: %+v", out.Handoffs)
 	}
 }
@@ -1072,5 +1092,67 @@ dns:
 	}
 	if len(c.SearchDomains) != 1 || len(c.ExtraRecords) != 1 || c.ExtraRecords[0].Value != "100.64.0.3" {
 		t.Errorf("lists not parsed: %+v", c)
+	}
+}
+
+// The raw editor sends the hash of the policy it loaded; a save is refused
+// when the policy changed in the meantime instead of silently overwriting.
+func TestRawPolicySaveConflict(t *testing.T) {
+	env := newTestEnv(t, nil)
+	env.login()
+
+	const first = `{"acls":[{"action":"accept","src":["tag:a"],"dst":["tag:b:80"]}]}`
+	resp := env.do("PUT", "/api/policy", map[string]string{"policy": first}, true)
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("seeding the policy: %d", resp.StatusCode)
+	}
+	loaded := decode[struct {
+		Policy string `json:"policy"`
+		Hash   string `json:"hash"`
+	}](t, env.do("GET", "/api/policy", nil, false))
+	if loaded.Hash == "" {
+		t.Fatal("GET /api/policy must return a hash")
+	}
+
+	// Someone else changes the policy (CLI, another tab, ACLs Beta).
+	const theirs = `{"acls":[{"action":"accept","src":["tag:c"],"dst":["tag:d:443"]}]}`
+	env.fake.Mu.Lock()
+	env.fake.Policy = theirs
+	env.fake.Mu.Unlock()
+
+	const mine = `{"acls":[{"action":"accept","src":["tag:a"],"dst":["tag:b:8080"]}]}`
+	resp = env.do("PUT", "/api/policy", map[string]string{"policy": mine, "baseHash": loaded.Hash}, true)
+	conflict := decode[struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+		Current struct {
+			Policy string `json:"policy"`
+		} `json:"current"`
+	}](t, resp)
+	if resp.StatusCode != 409 || conflict.Error.Code != "conflict" || conflict.Current.Policy != theirs {
+		t.Fatalf("stale save: status %d, body %+v; want 409 conflict with the current policy", resp.StatusCode, conflict)
+	}
+	env.fake.Mu.Lock()
+	served := env.fake.Policy
+	env.fake.Mu.Unlock()
+	if served != theirs {
+		t.Fatal("a refused save must not change the policy")
+	}
+
+	// With the fresh hash the save goes through; without one it overwrites.
+	fresh := decode[struct {
+		Hash string `json:"hash"`
+	}](t, env.do("GET", "/api/policy", nil, false))
+	resp = env.do("PUT", "/api/policy", map[string]string{"policy": mine, "baseHash": fresh.Hash}, true)
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("save with the current hash: %d", resp.StatusCode)
+	}
+	resp = env.do("PUT", "/api/policy", map[string]string{"policy": first}, true)
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("save without a hash (explicit overwrite): %d", resp.StatusCode)
 	}
 }

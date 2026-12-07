@@ -55,6 +55,9 @@ func run() error {
 	}
 	log := newLogger(cfg)
 	server.Version = version
+	for _, w := range cfg.Warnings {
+		log.Warn(w)
+	}
 
 	var opts []hsclient.Option
 	if cfg.CAFile != "" {

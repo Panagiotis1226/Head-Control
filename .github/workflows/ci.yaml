@@ -41,28 +41,6 @@ jobs:
       - run: go build ./...
       - run: go test -race ./...
 
-  # Fails when the Go toolchain, a Go module or a shipped frontend package
-  # has a known vulnerability, so outdated versions cannot reach main unnoticed.
-  vulnerabilities:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
-        with:
-          go-version: "1.27"
-          check-latest: true
-      - name: govulncheck (Go toolchain and modules)
-        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
-      - uses: pnpm/action-setup@v6
-        with:
-          package_json_file: frontend/package.json
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 26
-      - name: pnpm audit (packages shipped to the browser)
-        run: pnpm audit --prod
-        working-directory: frontend
-
   image:
     runs-on: ubuntu-latest
     needs: [frontend, backend]

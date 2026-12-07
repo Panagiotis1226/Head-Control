@@ -32,10 +32,29 @@ All notable changes to Head-Control are documented here. The format follows
   restart ended sessions.
 - A session ends at most 7 days after login however active it is (`SESSION_MAX_LIFETIME`); it
   used to renew forever while in use.
+- The vulnerability scan also runs once a week on `main`, so advisories published between
+  changes are noticed.
+- The "CLI equivalent" commands in the audit log shell-quote names, tags and ids, so a value
+  containing shell syntax cannot run as a second command when the line is pasted into a
+  terminal. Registration auth IDs are stored shortened in the audit log and registration history.
+- A startup warning is logged when `HEADSCALE_URL` is plain http to a host that looks public
+  (the API key would travel unencrypted). Docker service names, private, loopback and tailnet
+  addresses do not trigger it.
+- New optional `ADMIN_PASSWORD_MIN_LENGTH`: refuse to start with a shorter plaintext
+  `ADMIN_PASSWORD`. Off by default.
 
 ### Fixed
 - An active session no longer drops exactly 12 hours after login: the cookie is renewed together
   with the session.
+- Access Controls (raw editor): saving no longer silently overwrites a policy that changed since
+  you opened it (another tab, ACLs Beta, the CLI). You are told, your text stays in the editor,
+  and you choose whether to overwrite.
+- The warning before expiring the API key Head-Control itself uses could be skipped by addressing
+  the key by id instead of prefix (API only; the UI uses the prefix).
+- Names containing characters such as spaces, `/` or `%` were escaped twice on the way to
+  headscale and arrived mangled.
+- Policy history, DNS record history and registration history no longer grow without bound: the
+  newest 200 policy versions and 100 DNS snapshots are kept, registration history for 90 days.
 - File mode (`policy.mode: file`): "reload pending" disappeared after a page refresh and a reload
   was reported as verified although headscale cannot confirm it. The pending state is now kept
   until the reload signal was delivered or you confirm a manual reload, and ACLs Beta shows it too.

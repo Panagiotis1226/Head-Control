@@ -71,3 +71,74 @@ func TestSessionMaxLifetime(t *testing.T) {
 		t.Fatalf("a maximum shorter than the idle lifetime must be rejected, got %v", err)
 	}
 }
+
+func TestAdminPasswordMinLengthIsOptIn(t *testing.T) {
+	t.Setenv("HEADSCALE_URL", "http://headscale:8080")
+	t.Setenv("HEADSCALE_API_KEY", "hskey-api-x-y")
+	t.Setenv("ADMIN_PASSWORD", "abc")
+
+	// Off by default: a short password for a test server just works, silently.
+	c, err := FromEnv()
+	if err != nil {
+		t.Fatalf("a short password must be accepted by default: %v", err)
+	}
+	if len(c.Warnings) != 0 {
+		t.Fatalf("unexpected warnings by default: %v", c.Warnings)
+	}
+
+	t.Setenv("ADMIN_PASSWORD_MIN_LENGTH", "12")
+	if _, err := FromEnv(); err == nil || !strings.Contains(err.Error(), "ADMIN_PASSWORD_MIN_LENGTH") {
+		t.Fatalf("expected the minimum to be enforced, got %v", err)
+	}
+	t.Setenv("ADMIN_PASSWORD", "eleven-char")
+	if _, err := FromEnv(); err == nil {
+		t.Fatal("11 characters must not pass a minimum of 12")
+	}
+	t.Setenv("ADMIN_PASSWORD", "twelve-chars")
+	if _, err := FromEnv(); err != nil {
+		t.Fatalf("12 characters must pass a minimum of 12: %v", err)
+	}
+
+	// A hash hides the length: start anyway and say the check was skipped.
+	t.Setenv("ADMIN_PASSWORD", "")
+	t.Setenv("ADMIN_PASSWORD_HASH", "$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy")
+	c, err = FromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.Warnings) != 1 || !strings.Contains(c.Warnings[0], "ADMIN_PASSWORD_MIN_LENGTH") {
+		t.Fatalf("expected one warning about the skipped check, got %v", c.Warnings)
+	}
+
+	t.Setenv("ADMIN_PASSWORD_MIN_LENGTH", "eight")
+	if _, err := FromEnv(); err == nil {
+		t.Fatal("a non-numeric minimum must be rejected")
+	}
+}
+
+func TestPlainHTTPWarning(t *testing.T) {
+	quiet := []string{
+		"https://headscale.example.com",
+		"http://headscale:8080", // Docker service name
+		"http://localhost:8080",
+		"http://127.0.0.1:8080",
+		"http://[::1]:8080",
+		"http://10.0.0.5:8080",
+		"http://192.168.1.10",
+		"http://172.18.0.2:8080",
+		"http://100.64.0.3:8080", // tailnet address
+		"http://headscale.internal:8080",
+		"http://hs.lan",
+		"http://hs.tailnet.ts.net",
+	}
+	for _, u := range quiet {
+		if w := plainHTTPWarning(u); w != "" {
+			t.Errorf("%s: unexpected warning %q", u, w)
+		}
+	}
+	for _, u := range []string{"http://headscale.example.com", "http://203.0.113.10:8080", "http://[2001:db8::1]:8080"} {
+		if w := plainHTTPWarning(u); w == "" {
+			t.Errorf("%s: expected a warning", u)
+		}
+	}
+}

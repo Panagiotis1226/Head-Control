@@ -43,23 +43,23 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	)
 	if req.Legacy {
 		node, err = s.hs.RegisterNode(r.Context(), req.User, authID)
-		cli = fmt.Sprintf("headscale nodes register --user %s --key %s (deprecated)", req.User, authID)
+		cli = fmt.Sprintf("headscale nodes register --user %s --key %s (deprecated)", shq(req.User), shortAuthID(authID))
 	} else {
 		node, err = s.hs.AuthRegister(r.Context(), req.User, authID)
-		cli = fmt.Sprintf("headscale auth register --user %s --auth-id %s", req.User, authID)
+		cli = fmt.Sprintf("headscale auth register --user %s --auth-id %s", shq(req.User), shortAuthID(authID))
 	}
 
 	status, detail := "ok", ""
 	if err != nil {
 		status, detail = "failed", err.Error()
 	}
-	s.st.AppendHandoff(store.Handoff{AuthID: authID, Kind: "register", UserName: req.User, Status: status, Detail: detail})
+	s.st.AppendHandoff(store.Handoff{AuthID: shortAuthID(authID), Kind: "register", UserName: req.User, Status: status, Detail: detail})
 	if err != nil {
-		s.audit(store.AuditEntry{Action: "auth.register", TargetName: req.User, Summary: "authId " + authID, Outcome: "error", Error: err.Error(), CLI: cli})
+		s.audit(store.AuditEntry{Action: "auth.register", TargetName: req.User, Summary: "authId " + shortAuthID(authID), Outcome: "error", Error: err.Error(), CLI: cli})
 		writeUpstreamErr(w, err)
 		return
 	}
-	s.audit(store.AuditEntry{Action: "auth.register", TargetName: req.User, Summary: "authId " + authID, CLI: cli})
+	s.audit(store.AuditEntry{Action: "auth.register", TargetName: req.User, Summary: "authId " + shortAuthID(authID), CLI: cli})
 	writeJSON(w, http.StatusOK, map[string]any{"node": node})
 }
 
@@ -89,19 +89,19 @@ func (s *Server) handleAuthDecision(w http.ResponseWriter, r *http.Request, kind
 	} else {
 		err = s.hs.AuthReject(r.Context(), authID)
 	}
-	cli := fmt.Sprintf("headscale auth %s --auth-id %s", kind, authID)
+	cli := fmt.Sprintf("headscale auth %s --auth-id %s", kind, shortAuthID(authID))
 
 	status, detail := "ok", ""
 	if err != nil {
 		status, detail = "failed", err.Error()
 	}
-	s.st.AppendHandoff(store.Handoff{AuthID: authID, Kind: kind, Status: status, Detail: detail})
+	s.st.AppendHandoff(store.Handoff{AuthID: shortAuthID(authID), Kind: kind, Status: status, Detail: detail})
 	if err != nil {
-		s.audit(store.AuditEntry{Action: "auth." + kind, Summary: "authId " + authID, Outcome: "error", Error: err.Error(), CLI: cli})
+		s.audit(store.AuditEntry{Action: "auth." + kind, Summary: "authId " + shortAuthID(authID), Outcome: "error", Error: err.Error(), CLI: cli})
 		writeUpstreamErr(w, err)
 		return
 	}
-	s.audit(store.AuditEntry{Action: "auth." + kind, Summary: "authId " + authID, CLI: cli})
+	s.audit(store.AuditEntry{Action: "auth." + kind, Summary: "authId " + shortAuthID(authID), CLI: cli})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 

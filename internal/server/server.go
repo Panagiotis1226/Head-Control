@@ -101,7 +101,18 @@ func (s *Server) Run(ctx context.Context) error {
 	}
 }
 
+// Retention of Head-Control's own history. Nothing here is tailnet state.
+const (
+	auditRetention       = 90 * 24 * time.Hour
+	handoffRetention     = 90 * 24 * time.Hour
+	keepPolicyVersions   = 200 // every save and every externally observed change adds one
+	keepDNSRecordHistory = 100
+)
+
+// housekeeping prunes expired sessions and old history at start and then
+// hourly, so the database does not grow without bound.
 func (s *Server) housekeeping(ctx context.Context) {
+	s.prune()
 	t := time.NewTicker(time.Hour)
 	defer t.Stop()
 	for {
@@ -109,10 +120,25 @@ func (s *Server) housekeeping(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			s.st.PruneSessions()
-			s.st.PruneAudit(90 * 24 * time.Hour)
+			s.prune()
 		}
 	}
+}
+
+func (s *Server) prune() {
+	warn := func(what string, err error) {
+		if err != nil {
+			s.log.Warn("housekeeping failed", "task", what, "err", err)
+		}
+	}
+	warn("sessions", s.st.PruneSessions())
+	warn("audit log", s.st.PruneAudit(auditRetention))
+	_, err := s.st.PrunePolicyVersions(keepPolicyVersions)
+	warn("policy history", err)
+	_, err = s.st.PruneExtraRecordsVersions(keepDNSRecordHistory)
+	warn("dns record history", err)
+	_, err = s.st.PruneHandoffs(handoffRetention)
+	warn("registration history", err)
 }
 
 // Handler builds the full HTTP handler (API + SPA), honoring BASE_PATH.

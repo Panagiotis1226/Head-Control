@@ -42,7 +42,7 @@ func (s *Server) handleDeleteNode(w http.ResponseWriter, r *http.Request) {
 		name = n.GivenName
 	}
 	err := s.hs.DeleteNode(r.Context(), id)
-	cli := fmt.Sprintf("headscale nodes delete --identifier %s", id)
+	cli := fmt.Sprintf("headscale nodes delete --identifier %s", shq(id))
 	if err != nil {
 		s.audit(store.AuditEntry{Action: "node.delete", TargetType: "node", TargetID: id, TargetName: name, Outcome: "error", Error: err.Error(), CLI: cli})
 		writeUpstreamErr(w, err)
@@ -70,7 +70,7 @@ func (s *Server) handleRenameNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	node, err := s.hs.RenameNode(r.Context(), id, req.NewName)
-	cli := fmt.Sprintf("headscale nodes rename --identifier %s %s", id, req.NewName)
+	cli := fmt.Sprintf("headscale nodes rename --identifier %s %s", shq(id), shq(req.NewName))
 	if err != nil {
 		s.audit(store.AuditEntry{Action: "node.rename", TargetType: "node", TargetID: id, Outcome: "error", Error: err.Error(), CLI: cli})
 		writeUpstreamErr(w, err)
@@ -96,7 +96,7 @@ func (s *Server) handleSetTags(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	node, err := s.hs.SetTags(r.Context(), id, req.Tags)
-	cli := fmt.Sprintf("headscale nodes tag --identifier %s --tags %s", id, strings.Join(req.Tags, ","))
+	cli := fmt.Sprintf("headscale nodes tag --identifier %s --tags %s", shq(id), shqJoin(req.Tags, ","))
 	if err != nil {
 		s.audit(store.AuditEntry{Action: "node.tags", TargetType: "node", TargetID: id, Outcome: "error", Error: err.Error(), CLI: cli})
 		writeUpstreamErr(w, err)
@@ -116,7 +116,7 @@ func (s *Server) handleExpireNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var spec hsclient.ExpireSpec
-	cli := fmt.Sprintf("headscale nodes expire --identifier %s", id)
+	cli := fmt.Sprintf("headscale nodes expire --identifier %s", shq(id))
 	switch req.Mode {
 	case "now", "":
 	case "at":
@@ -200,7 +200,7 @@ func (s *Server) handleSetRoutes(w http.ResponseWriter, r *http.Request) {
 	sort.Strings(full)
 
 	updated, err := s.hs.SetApprovedRoutes(r.Context(), id, full)
-	cli := fmt.Sprintf("headscale nodes approve-routes --identifier %s --routes %s", id, strings.Join(full, ","))
+	cli := fmt.Sprintf("headscale nodes approve-routes --identifier %s --routes %s", shq(id), shqJoin(full, ","))
 	if err != nil {
 		s.audit(store.AuditEntry{Action: "node.approve_routes", TargetType: "node", TargetID: id, Outcome: "error", Error: err.Error(), CLI: cli})
 		writeUpstreamErr(w, err)
@@ -253,7 +253,7 @@ func (s *Server) handleDebugCreateNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	node, err := s.hs.DebugCreateNode(r.Context(), req)
-	cli := fmt.Sprintf("headscale debug create-node --user %s --key %s --name %s", req.User, req.Key, req.Name)
+	cli := fmt.Sprintf("headscale debug create-node --user %s --key %s --name %s", shq(req.User), shq(req.Key), shq(req.Name))
 	if err != nil {
 		s.audit(store.AuditEntry{Action: "node.debug_create", Outcome: "error", Error: err.Error(), CLI: cli})
 		writeUpstreamErr(w, err)

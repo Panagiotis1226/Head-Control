@@ -62,7 +62,7 @@ type Manager struct {
 	mu   sync.Mutex
 	mode Mode // resolved or learned
 
-	modelMu sync.Mutex // serializes structured (ACLs Beta) read-patch-save cycles
+	modelMu sync.Mutex // serializes read-compare-save cycles (ACLs Beta, SaveIfUnchanged)
 }
 
 // New builds a Manager. configuredMode is POLICY_MODE ("auto"/"database"/"file").
@@ -89,6 +89,7 @@ func New(hs *hsclient.Client, st *store.Store, log *slog.Logger, configuredMode,
 // State is the policy page's server-side state.
 type State struct {
 	Policy        string     `json:"policy"`
+	Hash          string     `json:"hash"` // of Policy; echo back as baseHash when saving
 	UpdatedAt     *time.Time `json:"updatedAt,omitempty"`
 	Mode          string     `json:"mode"`     // unknown|database|file
 	Writable      bool       `json:"writable"` // can Save succeed at all
@@ -121,6 +122,7 @@ func (m *Manager) Get(ctx context.Context) (*State, error) {
 
 	st := &State{
 		Policy:       p.Policy,
+		Hash:         store.HashContent(p.Policy),
 		UpdatedAt:    p.UpdatedAt,
 		Mode:         string(mode),
 		FileMounted:  m.filePath != "",
@@ -223,6 +225,32 @@ func (m *Manager) setPendingReload(hash string) {
 	if err := m.st.SetKV(kvPendingReload, hash); err != nil {
 		m.log.Warn("could not record the pending policy reload", "err", err)
 	}
+}
+
+// ConflictError reports that the policy is no longer the one the editor
+// loaded; Current carries the fresh state.
+type ConflictError struct{ Current *State }
+
+func (e *ConflictError) Error() string {
+	return "the policy changed since you loaded it (another tab or admin, ACLs Beta, or headscale itself)"
+}
+
+// SaveIfUnchanged is Save for editors that loaded the whole document: when
+// baseHash is set, the save is refused with a ConflictError unless the
+// policy headscale serves still has that hash. An empty baseHash overwrites.
+func (m *Manager) SaveIfUnchanged(ctx context.Context, policyDoc, comment, baseHash string) (*SaveResult, error) {
+	m.modelMu.Lock()
+	defer m.modelMu.Unlock()
+	if baseHash != "" {
+		st, err := m.Get(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if st.Hash != baseHash {
+			return nil, &ConflictError{Current: st}
+		}
+	}
+	return m.Save(ctx, policyDoc, comment)
 }
 
 // NotWritableError marks saves that cannot proceed in the current setup.
