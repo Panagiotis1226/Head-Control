@@ -91,7 +91,7 @@ func (m *Manager) modelState(st *State, doc *aclmodel.Document) *ModelState {
 		byFP[rm.Fingerprint] = rm
 	}
 
-	rules := make([]ModelRule, 0, len(doc.Model.ACLs)+len(metas))
+	rules := make([]ModelRule, 0, len(doc.Model.ACLs))
 	live := map[string]bool{}
 	for _, r := range doc.Model.ACLs {
 		fp := aclmodel.Fingerprint(r)
