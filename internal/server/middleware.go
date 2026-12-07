@@ -91,6 +91,8 @@ func (s *Server) clientIP(r *http.Request) string {
 	forwarded := r.Header.Values("X-Forwarded-For")
 	if !s.trustedProxy(peer) {
 		if len(forwarded) > 0 && len(s.cfg.TrustedProxies) == 0 && (peer.IsLoopback() || peer.IsPrivate()) {
+			addr := peer.String()
+			s.proxyHint.Store(&addr)
 			s.warnProxy.Do(func() {
 				s.log.Warn("a login request carried X-Forwarded-For but TRUSTED_PROXIES is not set, so the header was ignored "+
 					"and everyone behind this address shares one login rate limit; if it is your reverse proxy, set TRUSTED_PROXIES",

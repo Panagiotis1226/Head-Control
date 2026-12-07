@@ -2,6 +2,7 @@ package server
 
 import (
 	"net/http"
+	"time"
 
 	"github.com/panagiotis1226/head-control/internal/auth"
 	"github.com/panagiotis1226/head-control/internal/store"
@@ -15,6 +16,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	ip := s.clientIP(r)
 	// Cheap early exit; the authoritative, atomic check is inside auth.Login.
 	if s.auth.Blocked(ip) {
+		s.auditLoginBlocked(ip)
 		writeErr(w, http.StatusTooManyRequests, "rate_limited", tooMany)
 		return
 	}
@@ -28,6 +30,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	switch s.auth.Login(r.Context(), ip, req.Password) {
 	case auth.LoginRateLimited:
+		s.auditLoginBlocked(ip)
 		writeErr(w, http.StatusTooManyRequests, "rate_limited", tooMany)
 		return
 	case auth.LoginBusy:
@@ -35,6 +38,9 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	case auth.LoginBadPassword:
 		s.log.Info("failed login attempt", "ip", ip)
+		// Bounded by the limiter: a source gets a handful of verified
+		// attempts per minute, so it cannot flood the audit log this way.
+		s.audit(store.AuditEntry{Action: "auth.login_failed", Summary: "from " + ip, Outcome: "error", Error: "incorrect password"})
 		writeErr(w, http.StatusUnauthorized, "bad_credentials", "incorrect password")
 		return
 	}
@@ -43,7 +49,35 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "internal", "could not create session")
 		return
 	}
+	s.audit(store.AuditEntry{Action: "auth.login", Summary: "from " + ip})
 	writeJSON(w, http.StatusOK, map[string]any{"csrfToken": csrf})
+}
+
+// blockedAuditEvery limits "source blocked" audit entries to one per source
+// per window: refused requests are unlimited in number, audit rows must not be.
+const blockedAuditEvery = time.Minute
+
+// auditLoginBlocked records that a source ran into the login limit.
+func (s *Server) auditLoginBlocked(ip string) {
+	now := time.Now()
+	s.blockedMu.Lock()
+	last, seen := s.blockedAudit[ip]
+	fresh := !seen || now.Sub(last) >= blockedAuditEvery
+	if fresh {
+		for k, t := range s.blockedAudit { // forget sources that went quiet
+			if now.Sub(t) >= blockedAuditEvery {
+				delete(s.blockedAudit, k)
+			}
+		}
+		s.blockedAudit[ip] = now
+	}
+	s.blockedMu.Unlock()
+	if !fresh {
+		return
+	}
+	s.log.Info("login attempts blocked", "ip", ip)
+	s.audit(store.AuditEntry{Action: "auth.login_blocked", Summary: "from " + ip + " — further attempts are refused for up to a minute",
+		Outcome: "error", Error: "too many login attempts"})
 }
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {

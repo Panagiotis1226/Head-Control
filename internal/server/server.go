@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -39,6 +40,13 @@ type Server struct {
 	health *healthMonitor
 
 	warnProxy sync.Once // one-time hint about an unlisted reverse proxy
+	// proxyHint is the address a login arrived from carrying X-Forwarded-For
+	// while TRUSTED_PROXIES was unset: probably an unlisted reverse proxy.
+	// Shown in Settings so the upgrade step is hard to miss.
+	proxyHint atomic.Pointer[string]
+
+	blockedMu    sync.Mutex
+	blockedAudit map[string]time.Time // last "source blocked" audit entry per source
 }
 
 // New assembles a Server from configuration.
@@ -61,6 +69,8 @@ func New(cfg *config.Config, log *slog.Logger, hs *hsclient.Client, st *store.St
 		dns:    dnsrecords.New(cfg.ExtraRecordsPath, st),
 		docker: docker,
 		health: newHealthMonitor(hs, log),
+
+		blockedAudit: map[string]time.Time{},
 	}
 	if ended, err := s.auth.SyncCredential(); err != nil {
 		log.Warn("could not check whether the admin password changed", "err", err)

@@ -492,7 +492,11 @@ func TestLogoutEverywhere(t *testing.T) {
 			Action string `json:"action"`
 		} `json:"entries"`
 	}](t, env.do("GET", "/api/audit?action=auth.", nil, false))
-	if len(audit.Entries) == 0 || audit.Entries[0].Action != "auth.logout_all" {
+	found := false
+	for _, e := range audit.Entries {
+		found = found || e.Action == "auth.logout_all"
+	}
+	if !found {
 		t.Fatalf("expected an auth.logout_all audit entry, got %+v", audit.Entries)
 	}
 }
@@ -1154,5 +1158,104 @@ func TestRawPolicySaveConflict(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != 200 {
 		t.Fatalf("save without a hash (explicit overwrite): %d", resp.StatusCode)
+	}
+}
+
+// Logins are recorded in the audit log, with the source address and never
+// the password; a blocked source gets one entry per window, not one per
+// refused request.
+func TestLoginsAreAudited(t *testing.T) {
+	env := newTestEnv(t, trustLoopback)
+	const attacker, admin = "203.0.113.7", "198.51.100.9"
+
+	for i := 0; i < 5; i++ {
+		if code := env.loginFrom(attacker, "wrong-guess-"+fmt.Sprint(i)); code != 401 {
+			t.Fatalf("attempt %d: got %d", i, code)
+		}
+	}
+	for i := 0; i < 4; i++ { // blocked now; hammering must not add entries
+		if code := env.loginFrom(attacker, "wrong-guess"); code != 429 {
+			t.Fatalf("blocked attempt %d: got %d", i, code)
+		}
+	}
+
+	// The admin logs in from elsewhere and reads the audit log.
+	buf, _ := json.Marshal(map[string]string{"password": testPassword})
+	req, _ := http.NewRequest("POST", env.srv.URL+"/api/auth/login", bytes.NewReader(buf))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Forwarded-For", admin)
+	resp, err := env.http.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("admin login: %d", resp.StatusCode)
+	}
+
+	raw := env.do("GET", "/api/audit?action=auth.", nil, false)
+	body, _ := io.ReadAll(raw.Body)
+	raw.Body.Close()
+	if strings.Contains(string(body), "wrong-guess") || strings.Contains(string(body), testPassword) {
+		t.Fatal("the audit log contains a submitted password")
+	}
+	var out struct {
+		Entries []struct {
+			Action, Summary, Outcome, Error string
+		} `json:"entries"`
+	}
+	if err := json.Unmarshal(body, &out); err != nil {
+		t.Fatal(err)
+	}
+	count := map[string]int{}
+	for _, e := range out.Entries {
+		count[e.Action]++
+		switch e.Action {
+		case "auth.login":
+			if e.Outcome != "ok" || !strings.Contains(e.Summary, admin) {
+				t.Errorf("auth.login entry: %+v", e)
+			}
+		case "auth.login_failed", "auth.login_blocked":
+			if e.Outcome != "error" || !strings.Contains(e.Summary, attacker) || e.Error == "" {
+				t.Errorf("%s entry: %+v", e.Action, e)
+			}
+		}
+	}
+	if count["auth.login"] != 1 || count["auth.login_failed"] != 5 || count["auth.login_blocked"] != 1 {
+		t.Fatalf("audit entries %v, want 1 login, 5 failed, 1 blocked", count)
+	}
+}
+
+// Settings points at an unlisted reverse proxy, and only then.
+func TestProxyHint(t *testing.T) {
+	hint := func(env *testEnv) string {
+		t.Helper()
+		return decode[struct {
+			ProxyHint string `json:"proxyHint"`
+		}](t, env.do("GET", "/api/meta", nil, false)).ProxyHint
+	}
+
+	// Direct access, no forwarded header: nothing to say.
+	env := newTestEnv(t, nil)
+	env.login()
+	if h := hint(env); h != "" {
+		t.Fatalf("direct access: unexpected proxy hint %q", h)
+	}
+	// A login arrives through something that adds X-Forwarded-For.
+	if code := env.loginFrom("203.0.113.7", testPassword); code != 200 {
+		t.Fatalf("login: %d", code)
+	}
+	if h := hint(env); h != "127.0.0.1" && h != "::1" {
+		t.Fatalf("expected the proxy's address as hint, got %q", h)
+	}
+
+	// With TRUSTED_PROXIES set there is nothing left to do.
+	trusted := newTestEnv(t, trustLoopback)
+	if code := trusted.loginFrom("203.0.113.7", testPassword); code != 200 {
+		t.Fatalf("login: %d", code)
+	}
+	trusted.login()
+	if h := hint(trusted); h != "" {
+		t.Fatalf("with TRUSTED_PROXIES: unexpected proxy hint %q", h)
 	}
 }

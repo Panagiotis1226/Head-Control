@@ -29,6 +29,12 @@ func SPAHandler(basePath string, log *slog.Logger) http.HandlerFunc {
 	if err != nil {
 		panic(err) // embed layout is fixed at compile time
 	}
+	return spaHandler(sub, basePath)
+}
+
+// spaHandler serves the frontend bundle in files (the embedded build, or a
+// fake tree in tests).
+func spaHandler(sub fs.FS, basePath string) http.HandlerFunc {
 	fileServer := http.FileServer(http.FS(sub))
 
 	// index.html is rewritten once at startup: <base href> lets all
@@ -50,7 +56,9 @@ func SPAHandler(basePath string, log *slog.Logger) http.HandlerFunc {
 		}
 		p := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
 		if p != "" && p != "index.html" {
-			if _, err := fs.Stat(sub, p); err == nil {
+			// Only regular files are served. A directory (e.g. /assets/) falls
+			// through to the app instead of listing the embedded files.
+			if info, err := fs.Stat(sub, p); err == nil && !info.IsDir() {
 				// Hashed Vite assets are immutable; cache aggressively.
 				if strings.HasPrefix(p, "assets/") {
 					w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
