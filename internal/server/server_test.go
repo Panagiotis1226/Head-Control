@@ -3,11 +3,13 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -37,14 +39,15 @@ func newTestEnv(t *testing.T, mutate func(*config.Config)) *testEnv {
 	t.Cleanup(fake.Close)
 
 	cfg := &config.Config{
-		HeadscaleURL:    fake.URL(),
-		APIKey:          "hskey-api-uipfx-secret",
-		AdminPassword:   testPassword,
-		CookieSecure:    false, // httptest is plain HTTP
-		SessionLifetime: time.Hour,
-		PolicyMode:      "auto",
-		HealthInterval:  time.Hour,
-		PublicServerURL: fake.URL(),
+		HeadscaleURL:       fake.URL(),
+		APIKey:             "hskey-api-uipfx-secret",
+		AdminPassword:      testPassword,
+		CookieSecure:       false, // httptest is plain HTTP
+		SessionLifetime:    time.Hour,
+		SessionMaxLifetime: 24 * time.Hour,
+		PolicyMode:         "auto",
+		HealthInterval:     time.Hour,
+		PublicServerURL:    fake.URL(),
 	}
 	if mutate != nil {
 		mutate(cfg)
@@ -162,16 +165,128 @@ func TestAuthFlowAndCSRF(t *testing.T) {
 	resp.Body.Close()
 }
 
-func TestLoginRateLimit(t *testing.T) {
-	env := newTestEnv(t, nil)
-	for i := 0; i < 5; i++ {
-		resp := env.do("POST", "/api/auth/login", map[string]string{"password": "wrong"}, false)
-		resp.Body.Close()
+// loginFrom posts a login as if it arrived through a trusted reverse proxy
+// on behalf of clientIP.
+func (e *testEnv) loginFrom(clientIP, password string) int {
+	e.t.Helper()
+	buf, _ := json.Marshal(map[string]string{"password": password})
+	req, err := http.NewRequest("POST", e.srv.URL+"/api/auth/login", bytes.NewReader(buf))
+	if err != nil {
+		e.t.Fatal(err)
 	}
-	resp := env.do("POST", "/api/auth/login", map[string]string{"password": testPassword}, false)
+	req.Header.Set("Content-Type", "application/json")
+	if clientIP != "" {
+		req.Header.Set("X-Forwarded-For", clientIP)
+	}
+	resp, err := e.http.Do(req)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	resp.Body.Close()
+	return resp.StatusCode
+}
+
+func trustLoopback(c *config.Config) {
+	c.TrustedProxies = []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32"), netip.MustParsePrefix("::1/128")}
+}
+
+func TestLoginRateLimit(t *testing.T) {
+	env := newTestEnv(t, trustLoopback)
+	for i := 0; i < 5; i++ {
+		if code := env.loginFrom("203.0.113.7", "wrong"); code != 401 {
+			t.Fatalf("attempt %d: expected 401, got %d", i, code)
+		}
+	}
+	if code := env.loginFrom("203.0.113.7", testPassword); code != 429 {
+		t.Fatalf("expected 429 after 5 failures, got %d", code)
+	}
+	// Someone else is not affected by that source being blocked.
+	if code := env.loginFrom("203.0.113.8", testPassword); code != 200 {
+		t.Fatalf("expected another client to log in, got %d", code)
+	}
+}
+
+// Without TRUSTED_PROXIES the header is ignored: a client cannot pick a new
+// address for every guess to dodge the limit.
+func TestForwardedForIgnoredFromUntrustedPeer(t *testing.T) {
+	env := newTestEnv(t, nil)
+	got := map[string]bool{}
+	for i := 0; i < 3; i++ {
+		req := httptest.NewRequest("POST", "/api/auth/login", nil)
+		req.RemoteAddr = "192.168.1.50:40000"
+		req.Header.Set("X-Forwarded-For", fmt.Sprintf("203.0.113.%d", i+1))
+		got[env.inner.clientIP(req)] = true
+	}
+	if len(got) != 1 || !got["192.168.1.50"] {
+		t.Fatalf("client address followed the spoofed header: %v", got)
+	}
+}
+
+func TestClientIPBehindTrustedProxies(t *testing.T) {
+	env := newTestEnv(t, func(c *config.Config) {
+		c.TrustedProxies = []netip.Prefix{netip.MustParsePrefix("172.18.0.0/16"), netip.MustParsePrefix("10.0.0.5/32")}
+	})
+	cases := []struct {
+		name, remote string
+		xff          []string
+		want         string
+	}{
+		{"no header", "172.18.0.2:1234", nil, "172.18.0.2"},
+		{"single hop", "172.18.0.2:1234", []string{"203.0.113.9"}, "203.0.113.9"},
+		{"client-supplied prefix is ignored", "172.18.0.2:1234", []string{"1.2.3.4, 203.0.113.9"}, "203.0.113.9"},
+		{"chain of trusted proxies", "172.18.0.2:1234", []string{"203.0.113.9, 10.0.0.5"}, "203.0.113.9"},
+		{"several header lines", "172.18.0.2:1234", []string{"1.2.3.4", "203.0.113.9"}, "203.0.113.9"},
+		{"only trusted hops", "172.18.0.2:1234", []string{"10.0.0.5"}, "172.18.0.2"},
+		{"malformed entry", "172.18.0.2:1234", []string{"203.0.113.9, nonsense"}, "172.18.0.2"},
+		{"ipv4-mapped peer", "[::ffff:172.18.0.2]:1234", []string{"203.0.113.9"}, "203.0.113.9"},
+		{"untrusted peer", "198.51.100.1:1234", []string{"203.0.113.9"}, "198.51.100.1"},
+		{"ipv6 client", "172.18.0.2:1234", []string{"2001:db8::1"}, "2001:db8::1"},
+	}
+	for _, tc := range cases {
+		req := httptest.NewRequest("POST", "/api/auth/login", nil)
+		req.RemoteAddr = tc.remote
+		for _, v := range tc.xff {
+			req.Header.Add("X-Forwarded-For", v)
+		}
+		if got := env.inner.clientIP(req); got != tc.want {
+			t.Errorf("%s: clientIP = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+// HSTS follows COOKIE_SECURE; plain-HTTP installs must not get it.
+func TestHSTSFollowsCookieSecure(t *testing.T) {
+	for _, secure := range []bool{false, true} {
+		env := newTestEnv(t, func(c *config.Config) { c.CookieSecure = secure })
+		resp := env.do("GET", "/api/auth/session", nil, false)
+		resp.Body.Close()
+		got := resp.Header.Get("Strict-Transport-Security")
+		if secure && got == "" {
+			t.Error("COOKIE_SECURE=true: expected a Strict-Transport-Security header")
+		}
+		if !secure && got != "" {
+			t.Errorf("COOKIE_SECURE=false: unexpected Strict-Transport-Security %q", got)
+		}
+	}
+}
+
+// Plain-HTTP use (COOKIE_SECURE=false) must keep working end to end.
+func TestPlainHTTPLoginStillWorks(t *testing.T) {
+	env := newTestEnv(t, nil) // CookieSecure false, no proxy settings
+	env.login()
+	resp := env.do("GET", "/api/meta", nil, false)
 	defer resp.Body.Close()
-	if resp.StatusCode != 429 {
-		t.Fatalf("expected 429 after 5 failures, got %d", resp.StatusCode)
+	if resp.StatusCode != 200 {
+		t.Fatalf("authenticated request over plain HTTP: got %d", resp.StatusCode)
+	}
+}
+
+func TestLoginBodyIsCapped(t *testing.T) {
+	env := newTestEnv(t, nil)
+	resp := env.do("POST", "/api/auth/login", map[string]string{"password": strings.Repeat("x", 2*maxLoginBody)}, false)
+	defer resp.Body.Close()
+	if resp.StatusCode != 400 {
+		t.Fatalf("oversized login body: got %d, want 400", resp.StatusCode)
 	}
 }
 
@@ -305,6 +420,85 @@ func TestPolicyFileModeFallback(t *testing.T) {
 	if _, err := os.Stat(policyPath + ".bak"); err != nil {
 		t.Fatalf("expected .bak: %v", err)
 	}
+
+	// The pending reload must survive a page refresh. In file mode headscale
+	// answers GetPolicy with the file on disk, so comparing against it (as
+	// 0.1.3 did) always looked "in sync"; mirror that here.
+	env.fake.Mu.Lock()
+	env.fake.Policy = newPolicy
+	env.fake.Mu.Unlock()
+	pending := func(path string) bool {
+		t.Helper()
+		return decode[struct {
+			ReloadPending bool `json:"reloadPending"`
+		}](t, env.do("GET", path, nil, false)).ReloadPending
+	}
+	if !pending("/api/policy") || !pending("/api/policy/model") {
+		t.Fatal("reload must stay pending until headscale was reloaded")
+	}
+
+	// Confirming the manual reload needs CSRF and clears the state.
+	resp = env.do("POST", "/api/policy/reload-confirmed", nil, false)
+	resp.Body.Close()
+	if resp.StatusCode != 403 {
+		t.Fatalf("reload-confirmed without CSRF: got %d, want 403", resp.StatusCode)
+	}
+	resp = env.do("POST", "/api/policy/reload-confirmed", nil, true)
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("reload-confirmed: got %d", resp.StatusCode)
+	}
+	if pending("/api/policy") || pending("/api/policy/model") {
+		t.Fatal("reload still pending after it was confirmed")
+	}
+}
+
+// "Log out everywhere" ends the sessions of every browser, not just this one.
+func TestLogoutEverywhere(t *testing.T) {
+	env := newTestEnv(t, nil)
+	env.login()
+
+	// A second browser with its own session.
+	jar, _ := cookiejar.New(nil)
+	other := &testEnv{t: t, fake: env.fake, srv: env.srv, http: &http.Client{Jar: jar}, inner: env.inner}
+	other.login()
+
+	status := func(e *testEnv) int {
+		resp := e.do("GET", "/api/meta", nil, false)
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	if status(env) != 200 || status(other) != 200 {
+		t.Fatal("both browsers should be logged in")
+	}
+
+	resp := env.do("POST", "/api/auth/logout-all", nil, false)
+	resp.Body.Close()
+	if resp.StatusCode != 403 {
+		t.Fatalf("logout-all without CSRF: got %d, want 403", resp.StatusCode)
+	}
+	resp = env.do("POST", "/api/auth/logout-all", nil, true)
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("logout-all: got %d", resp.StatusCode)
+	}
+	if status(env) != 401 || status(other) != 401 {
+		t.Fatalf("after logout-all: this browser %d, other browser %d, want 401 for both", status(env), status(other))
+	}
+	// Logging in again works and the action is in the audit log.
+	env.login()
+	audit := decode[struct {
+		Entries []struct {
+			Action string `json:"action"`
+		} `json:"entries"`
+	}](t, env.do("GET", "/api/audit?action=auth.", nil, false))
+	found := false
+	for _, e := range audit.Entries {
+		found = found || e.Action == "auth.logout_all"
+	}
+	if !found {
+		t.Fatalf("expected an auth.logout_all audit entry, got %+v", audit.Entries)
+	}
 }
 
 func TestSelfLockoutGuard(t *testing.T) {
@@ -320,6 +514,26 @@ func TestSelfLockoutGuard(t *testing.T) {
 	resp := env.do("POST", "/api/hs/apikeys/expire", map[string]any{"prefix": "uipfx"}, true)
 	if resp.StatusCode != 409 {
 		t.Fatalf("expected 409 self-lockout guard, got %d", resp.StatusCode)
+	}
+	resp.Body.Close()
+
+	// Addressing the same key by id must not skip the guard.
+	resp = env.do("POST", "/api/hs/apikeys/expire", map[string]any{"id": "77"}, true)
+	if resp.StatusCode != 409 {
+		t.Fatalf("expire by id: expected 409 self-lockout guard, got %d", resp.StatusCode)
+	}
+	resp.Body.Close()
+	env.fake.Mu.Lock()
+	expired := env.fake.APIKeys[len(env.fake.APIKeys)-1].Expiration != nil
+	env.fake.APIKeys = append(env.fake.APIKeys, &hsclient.APIKey{ID: "78", Prefix: "other", CreatedAt: &now})
+	env.fake.Mu.Unlock()
+	if expired {
+		t.Fatal("the UI's own key was expired despite the guard")
+	}
+	// Another key by id is expired without ceremony.
+	resp = env.do("POST", "/api/hs/apikeys/expire", map[string]any{"id": "78"}, true)
+	if resp.StatusCode != 200 {
+		t.Fatalf("expire another key by id: got %d", resp.StatusCode)
 	}
 	resp.Body.Close()
 
@@ -411,7 +625,7 @@ func TestRegistrationHandoffs(t *testing.T) {
 	out := decode[struct {
 		Handoffs []store.Handoff `json:"handoffs"`
 	}](t, resp)
-	if len(out.Handoffs) != 1 || out.Handoffs[0].AuthID != "hskey-reg-xyz123" || out.Handoffs[0].Status != "ok" {
+	if len(out.Handoffs) != 1 || out.Handoffs[0].AuthID != "hskey-reg-xyz…" || out.Handoffs[0].Status != "ok" {
 		t.Fatalf("unexpected handoffs: %+v", out.Handoffs)
 	}
 }
@@ -816,5 +1030,232 @@ func TestPolicyModelAllSections(t *testing.T) {
 	resp.Body.Close()
 	if live2 := env.fakePolicy(); !strings.Contains(live2, `"magicdns-aaaa"`) || !strings.Contains(live2, `"randomizeClientPort": true`) {
 		t.Fatalf("omitted sections were changed:\n%s", live2)
+	}
+}
+
+// The DNS page reads headscale's config.yaml; this pins the parsing of the
+// keys it displays (guards YAML library upgrades).
+func TestDNSConfigView(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	cfgYAML := `
+server_url: https://hs.example.com
+dns:
+  magic_dns: true
+  base_domain: tail.example.com
+  override_local_dns: false
+  nameservers:
+    global:
+      - 1.1.1.1
+      - 2606:4700:4700::1111
+    split:
+      corp.example.com:
+        - 10.0.0.53
+  search_domains: [example.com]
+  extra_records:
+    - name: grafana.tail.example.com
+      type: A
+      value: 100.64.0.3
+  extra_records_path: /etc/headscale/extra.json
+`
+	if err := os.WriteFile(path, []byte(cfgYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env := newTestEnv(t, func(c *config.Config) { c.ConfigPath = path })
+	env.login()
+	out := decode[struct {
+		ConfigError string `json:"configError"`
+		Config      struct {
+			MagicDNS         *bool  `json:"magicDns"`
+			BaseDomain       string `json:"baseDomain"`
+			OverrideLocalDNS *bool  `json:"overrideLocalDns"`
+			Nameservers      struct {
+				Global []string            `json:"global"`
+				Split  map[string][]string `json:"split"`
+			} `json:"nameservers"`
+			SearchDomains []string `json:"searchDomains"`
+			ExtraRecords  []struct {
+				Name, Type, Value string
+			} `json:"extraRecords"`
+			ExtraRecordsPath string `json:"extraRecordsPath"`
+		} `json:"config"`
+	}](t, env.do("GET", "/api/dns", nil, false))
+	c := out.Config
+	if out.ConfigError != "" {
+		t.Fatalf("configError: %s", out.ConfigError)
+	}
+	if c.MagicDNS == nil || !*c.MagicDNS || c.OverrideLocalDNS == nil || *c.OverrideLocalDNS {
+		t.Errorf("booleans not parsed: magicDns=%v overrideLocalDns=%v", c.MagicDNS, c.OverrideLocalDNS)
+	}
+	if c.BaseDomain != "tail.example.com" || c.ExtraRecordsPath != "/etc/headscale/extra.json" {
+		t.Errorf("strings not parsed: %+v", c)
+	}
+	if len(c.Nameservers.Global) != 2 || c.Nameservers.Global[1] != "2606:4700:4700::1111" ||
+		len(c.Nameservers.Split["corp.example.com"]) != 1 {
+		t.Errorf("nameservers not parsed: %+v", c.Nameservers)
+	}
+	if len(c.SearchDomains) != 1 || len(c.ExtraRecords) != 1 || c.ExtraRecords[0].Value != "100.64.0.3" {
+		t.Errorf("lists not parsed: %+v", c)
+	}
+}
+
+// The raw editor sends the hash of the policy it loaded; a save is refused
+// when the policy changed in the meantime instead of silently overwriting.
+func TestRawPolicySaveConflict(t *testing.T) {
+	env := newTestEnv(t, nil)
+	env.login()
+
+	const first = `{"acls":[{"action":"accept","src":["tag:a"],"dst":["tag:b:80"]}]}`
+	resp := env.do("PUT", "/api/policy", map[string]string{"policy": first}, true)
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("seeding the policy: %d", resp.StatusCode)
+	}
+	loaded := decode[struct {
+		Policy string `json:"policy"`
+		Hash   string `json:"hash"`
+	}](t, env.do("GET", "/api/policy", nil, false))
+	if loaded.Hash == "" {
+		t.Fatal("GET /api/policy must return a hash")
+	}
+
+	// Someone else changes the policy (CLI, another tab, ACLs Beta).
+	const theirs = `{"acls":[{"action":"accept","src":["tag:c"],"dst":["tag:d:443"]}]}`
+	env.fake.Mu.Lock()
+	env.fake.Policy = theirs
+	env.fake.Mu.Unlock()
+
+	const mine = `{"acls":[{"action":"accept","src":["tag:a"],"dst":["tag:b:8080"]}]}`
+	resp = env.do("PUT", "/api/policy", map[string]string{"policy": mine, "baseHash": loaded.Hash}, true)
+	conflict := decode[struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+		Current struct {
+			Policy string `json:"policy"`
+		} `json:"current"`
+	}](t, resp)
+	if resp.StatusCode != 409 || conflict.Error.Code != "conflict" || conflict.Current.Policy != theirs {
+		t.Fatalf("stale save: status %d, body %+v; want 409 conflict with the current policy", resp.StatusCode, conflict)
+	}
+	env.fake.Mu.Lock()
+	served := env.fake.Policy
+	env.fake.Mu.Unlock()
+	if served != theirs {
+		t.Fatal("a refused save must not change the policy")
+	}
+
+	// With the fresh hash the save goes through; without one it overwrites.
+	fresh := decode[struct {
+		Hash string `json:"hash"`
+	}](t, env.do("GET", "/api/policy", nil, false))
+	resp = env.do("PUT", "/api/policy", map[string]string{"policy": mine, "baseHash": fresh.Hash}, true)
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("save with the current hash: %d", resp.StatusCode)
+	}
+	resp = env.do("PUT", "/api/policy", map[string]string{"policy": first}, true)
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("save without a hash (explicit overwrite): %d", resp.StatusCode)
+	}
+}
+
+// Logins are recorded in the audit log, with the source address and never
+// the password; a blocked source gets one entry per window, not one per
+// refused request.
+func TestLoginsAreAudited(t *testing.T) {
+	env := newTestEnv(t, trustLoopback)
+	const attacker, admin = "203.0.113.7", "198.51.100.9"
+
+	for i := 0; i < 5; i++ {
+		if code := env.loginFrom(attacker, "wrong-guess-"+fmt.Sprint(i)); code != 401 {
+			t.Fatalf("attempt %d: got %d", i, code)
+		}
+	}
+	for i := 0; i < 4; i++ { // blocked now; hammering must not add entries
+		if code := env.loginFrom(attacker, "wrong-guess"); code != 429 {
+			t.Fatalf("blocked attempt %d: got %d", i, code)
+		}
+	}
+
+	// The admin logs in from elsewhere and reads the audit log.
+	buf, _ := json.Marshal(map[string]string{"password": testPassword})
+	req, _ := http.NewRequest("POST", env.srv.URL+"/api/auth/login", bytes.NewReader(buf))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Forwarded-For", admin)
+	resp, err := env.http.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("admin login: %d", resp.StatusCode)
+	}
+
+	raw := env.do("GET", "/api/audit?action=auth.", nil, false)
+	body, _ := io.ReadAll(raw.Body)
+	raw.Body.Close()
+	if strings.Contains(string(body), "wrong-guess") || strings.Contains(string(body), testPassword) {
+		t.Fatal("the audit log contains a submitted password")
+	}
+	var out struct {
+		Entries []struct {
+			Action, Summary, Outcome, Error string
+		} `json:"entries"`
+	}
+	if err := json.Unmarshal(body, &out); err != nil {
+		t.Fatal(err)
+	}
+	count := map[string]int{}
+	for _, e := range out.Entries {
+		count[e.Action]++
+		switch e.Action {
+		case "auth.login":
+			if e.Outcome != "ok" || !strings.Contains(e.Summary, admin) {
+				t.Errorf("auth.login entry: %+v", e)
+			}
+		case "auth.login_failed", "auth.login_blocked":
+			if e.Outcome != "error" || !strings.Contains(e.Summary, attacker) || e.Error == "" {
+				t.Errorf("%s entry: %+v", e.Action, e)
+			}
+		}
+	}
+	if count["auth.login"] != 1 || count["auth.login_failed"] != 5 || count["auth.login_blocked"] != 1 {
+		t.Fatalf("audit entries %v, want 1 login, 5 failed, 1 blocked", count)
+	}
+}
+
+// Settings points at an unlisted reverse proxy, and only then.
+func TestProxyHint(t *testing.T) {
+	hint := func(env *testEnv) string {
+		t.Helper()
+		return decode[struct {
+			ProxyHint string `json:"proxyHint"`
+		}](t, env.do("GET", "/api/meta", nil, false)).ProxyHint
+	}
+
+	// Direct access, no forwarded header: nothing to say.
+	env := newTestEnv(t, nil)
+	env.login()
+	if h := hint(env); h != "" {
+		t.Fatalf("direct access: unexpected proxy hint %q", h)
+	}
+	// A login arrives through something that adds X-Forwarded-For.
+	if code := env.loginFrom("203.0.113.7", testPassword); code != 200 {
+		t.Fatalf("login: %d", code)
+	}
+	if h := hint(env); h != "127.0.0.1" && h != "::1" {
+		t.Fatalf("expected the proxy's address as hint, got %q", h)
+	}
+
+	// With TRUSTED_PROXIES set there is nothing left to do.
+	trusted := newTestEnv(t, trustLoopback)
+	if code := trusted.loginFrom("203.0.113.7", testPassword); code != 200 {
+		t.Fatalf("login: %d", code)
+	}
+	trusted.login()
+	if h := hint(trusted); h != "" {
+		t.Fatalf("with TRUSTED_PROXIES: unexpected proxy hint %q", h)
 	}
 }

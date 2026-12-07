@@ -6,7 +6,92 @@ All notable changes to Head-Control are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] — 2026-12-07
+
+### Upgrade notes
+- **Behind a reverse proxy? Set `TRUSTED_PROXIES`** to the proxy's address or Docker network
+  (for example `TRUSTED_PROXIES=172.18.0.0/16`). `X-Forwarded-For` is no longer believed from
+  just any private address. Without the setting everything still works, but all visitors share
+  one login rate limit; Settings shows a notice with the exact value to use. Direct access
+  (no proxy) needs no change.
+- Sessions now end 7 days after login however active they are (`SESSION_MAX_LIFETIME`), and
+  changing the admin password logs everyone out at the next start.
+- Plain-HTTP installs (`COOKIE_SECURE=false`) keep working unchanged.
+- The oldest policy versions beyond the newest 200 are removed on first start.
+- No database migration; rolling back to 0.1.3 is safe.
+
+### Security
+- The login rate limit could be bypassed by sending many requests at once (the limit was checked
+  before a failure was recorded). Attempts are now counted before the password is verified, the
+  request body is read first, and at most four password checks run at a time.
+- 20 failed logins per minute from anywhere no longer block every login, which let anyone lock
+  the administrator out. The limit is per client address (5/min; per /64 for IPv6; 20/min for
+  loopback/private addresses); a burst of failures only slows further failures down.
+- `X-Forwarded-For` is trusted only from the addresses in the new `TRUSTED_PROXIES` setting.
+  Before, any client connecting from a private or loopback address could choose its own address.
+  **If you run behind a reverse proxy, set `TRUSTED_PROXIES`** to its address or Docker network;
+  otherwise all visitors share one login limit (a log line points this out).
+- HTTP server read, write and idle timeouts; login request bodies are capped at 4 KiB.
+- `Strict-Transport-Security` is sent when `COOKIE_SECURE=true`. Plain-HTTP installs
+  (`COOKIE_SECURE=false`) are unchanged.
+- Built with Go 1.27 (1.25 is end-of-life and has unpatched standard-library vulnerabilities,
+  two of them reachable without logging in). All Go modules and frontend packages are on their
+  current releases: React 19.3, React Router 7.18.7, Vite 8, Tailwind 4, TypeScript 7; the YAML
+  parser moved from the archived `gopkg.in/yaml.v3` to the maintained `go.yaml.in/yaml/v4`.
+  Images build on Node 26 and distroless Debian 13.
+- CI runs `govulncheck` and `pnpm audit` and fails on known vulnerabilities.
+- Sessions can now be ended: **Settings → Log out everywhere** ends every session on every
+  device, and changing the admin password (or hash) ends them at the next start. Before, a
+  stolen session kept working after a password change and the documentation wrongly said a
+  restart ended sessions.
+- A session ends at most 7 days after login however active it is (`SESSION_MAX_LIFETIME`); it
+  used to renew forever while in use.
+- The vulnerability scan also runs once a week on `main`, so advisories published between
+  changes are noticed.
+- The "CLI equivalent" commands in the audit log shell-quote names, tags and ids, so a value
+  containing shell syntax cannot run as a second command when the line is pasted into a
+  terminal. Registration auth IDs are stored shortened in the audit log and registration history.
+- A startup warning is logged when `HEADSCALE_URL` is plain http to a host that looks public
+  (the API key would travel unencrypted). Docker service names, private, loopback and tailnet
+  addresses do not trigger it.
+- New optional `ADMIN_PASSWORD_MIN_LENGTH`: refuse to start with a shorter plaintext
+  `ADMIN_PASSWORD`. Off by default.
+- Logins are recorded in the audit log with their source address: successful logins, wrong
+  passwords, and sources that ran into the rate limit (one entry per source per minute). Before,
+  a guessing attempt was only visible in the container log.
+- GitHub Actions in the workflows are pinned to exact commits instead of movable version tags,
+  so a re-pointed tag cannot run in the workflow that publishes images.
+
+### Fixed
+- An active session no longer drops exactly 12 hours after login: the cookie is renewed together
+  with the session.
+- Access Controls (raw editor): saving no longer silently overwrites a policy that changed since
+  you opened it (another tab, ACLs Beta, the CLI). You are told, your text stays in the editor,
+  and you choose whether to overwrite.
+- The warning before expiring the API key Head-Control itself uses could be skipped by addressing
+  the key by id instead of prefix (API only; the UI uses the prefix).
+- Names containing characters such as spaces, `/` or `%` were escaped twice on the way to
+  headscale and arrived mangled.
+- `/assets/` returned a listing of the bundled frontend files; it now returns the app.
+- Policy history, DNS record history and registration history no longer grow without bound: the
+  newest 200 policy versions and 100 DNS snapshots are kept, registration history for 90 days.
+- File mode (`policy.mode: file`): "reload pending" disappeared after a page refresh and a reload
+  was reported as verified although headscale cannot confirm it. The pending state is now kept
+  until the reload signal was delivered or you confirm a manual reload, and ACLs Beta shows it too.
+
 ### Changed
+- Tested against headscale v0.29.8 (REST API and policy handling unchanged since v0.29.7); the CI
+  smoke test runs a real v0.29.8.
+- The deployment examples use headscale v0.29.8, and the Caddy example sets `TRUSTED_PROXIES`.
+- Commits no longer carry `Co-Authored-By` trailers (see `AGENTS.md`); the README's AI disclosure
+  no longer says they do.
+- Settings shows a notice when logins arrive through a reverse proxy that is not listed in
+  `TRUSTED_PROXIES`, with the value to set.
+- The `:dev` image takes its version from the changelog like a release does: `0.2.0-dev` while
+  `dev` holds unreleased work, and `0.2.0` once it has the same content as the release (a release
+  then also publishes itself as `:dev`). Before, it trailed behind as `<last release>-dev`.
+- Dependabot opens a monthly pull request per ecosystem (Go modules, frontend packages, GitHub
+  Actions, Docker base images) against `dev`.
 - Releases publish themselves: merging a new `CHANGELOG.md` version to `main` builds the image,
   tags the commit and creates the GitHub Release. Pushing a `v*` tag by hand still works.
 
@@ -85,7 +170,8 @@ Initial release.
 - Contract test pinned to headscale v0.29.3's OpenAPI spec; CI smoke test against a real
   headscale.
 
-[Unreleased]: https://github.com/Panagiotis1226/Head-Control/compare/v0.1.3...HEAD
+[Unreleased]: https://github.com/Panagiotis1226/Head-Control/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/Panagiotis1226/Head-Control/compare/v0.1.3...v0.2.0
 [0.1.3]: https://github.com/Panagiotis1226/Head-Control/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/Panagiotis1226/Head-Control/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/Panagiotis1226/Head-Control/compare/v0.1.0...v0.1.1

@@ -223,7 +223,7 @@ export function SelectorPicker({
           }}
           onFocus={() => setOpen(true)}
           onKeyDown={onKey}
-          className="min-w-[8rem] flex-1 bg-transparent text-sm text-slate-900 outline-none placeholder:text-slate-400 dark:text-slate-100"
+          className="min-w-[8rem] flex-1 bg-transparent text-sm text-slate-900 outline-hidden placeholder:text-slate-400 dark:text-slate-100"
         />
       </div>
       {note && (

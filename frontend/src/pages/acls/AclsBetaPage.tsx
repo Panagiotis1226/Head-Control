@@ -11,7 +11,7 @@ import { ApiError } from "../../api/client";
 import { useNodes, usePolicyModel, useSavePolicyModel, useUsers } from "../../api/queries";
 import type { PolicyModel } from "../../api/types";
 import { PageHeader } from "../../components/Layout";
-import { ConfirmDialog, errorText } from "../../components/common";
+import { ConfirmDialog, PolicyReloadPending, errorText } from "../../components/common";
 import { Badge, Button, Input, Modal, cn, useToast } from "../../components/ui";
 import { GroupsTab, HostsTab, TagOwnersTab } from "./DefinitionsTabs";
 import { PolicySections } from "./PolicySections";
@@ -100,6 +100,7 @@ export function AclsBetaPage() {
         if (res.warning) toast.error("Saved with warning", res.warning);
         else if (!res.policyChanged) toast.success("Names and descriptions saved (policy unchanged)");
         else if (res.reloadPending) toast.success("Policy file written — reload headscale to apply");
+        else if (res.mode === "file") toast.success("Policy file written — reload signal sent to headscale");
         else toast.success("Policy applied");
         // The saved draft becomes the new base.
         refetch().then((r) => r.data && dispatch({ type: "reset", model: r.data }));
@@ -178,6 +179,11 @@ export function AclsBetaPage() {
               The policy is read-only in this setup ({model.mode} mode). See Access Controls for how to make it writable.
             </Notice>
           )}
+          {model.reloadPending && (
+            <Notice tone="amber">
+              <PolicyReloadPending />
+            </Notice>
+          )}
           {model.otherSections.length > 0 && (
             <Notice tone="slate">
               This policy also contains{" "}
@@ -201,8 +207,8 @@ export function AclsBetaPage() {
                 key={t.id}
                 onClick={() => setTab(t.id)}
                 className={cn(
-                  "flex flex-1 items-center justify-center gap-1.5 rounded px-3 py-1.5 text-sm font-medium",
-                  tab === t.id ? "bg-white text-slate-900 shadow dark:bg-slate-700 dark:text-slate-100" : "text-slate-500",
+                  "flex flex-1 items-center justify-center gap-1.5 rounded-sm px-3 py-1.5 text-sm font-medium",
+                  tab === t.id ? "bg-white text-slate-900 shadow-sm dark:bg-slate-700 dark:text-slate-100" : "text-slate-500",
                 )}
               >
                 {t.label}
@@ -225,7 +231,7 @@ export function AclsBetaPage() {
       )}
 
       {dirty && (
-        <div className="fixed inset-x-0 bottom-12 z-20 border-t border-slate-200 bg-white/95 px-4 py-3 backdrop-blur dark:border-slate-700 dark:bg-slate-900/95 md:bottom-0 md:left-56">
+        <div className="fixed inset-x-0 bottom-12 z-20 border-t border-slate-200 bg-white/95 px-4 py-3 backdrop-blur-sm dark:border-slate-700 dark:bg-slate-900/95 md:bottom-0 md:left-56">
           <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3">
             <div className="text-sm">
               <span className="font-medium">

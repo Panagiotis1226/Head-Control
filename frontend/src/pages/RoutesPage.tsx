@@ -133,7 +133,7 @@ function SmallRouteAction({
       onClick={run}
       title={approved ? `Revoke approval of ${prefix}` : `Approve ${prefix}`}
       className={cn(
-        "rounded px-1.5 py-0.5 text-[11px] font-medium disabled:cursor-not-allowed disabled:opacity-50",
+        "rounded-sm px-1.5 py-0.5 text-[11px] font-medium disabled:cursor-not-allowed disabled:opacity-50",
         approved
           ? "text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-900/30"
           : "text-emerald-700 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-900/30",

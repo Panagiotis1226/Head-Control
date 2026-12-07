@@ -7,6 +7,8 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -36,6 +38,15 @@ type Server struct {
 	dns    *dnsrecords.Manager
 	docker *dockerint.Client // nil when integration disabled
 	health *healthMonitor
+
+	warnProxy sync.Once // one-time hint about an unlisted reverse proxy
+	// proxyHint is the address a login arrived from carrying X-Forwarded-For
+	// while TRUSTED_PROXIES was unset: probably an unlisted reverse proxy.
+	// Shown in Settings so the upgrade step is hard to miss.
+	proxyHint atomic.Pointer[string]
+
+	blockedMu    sync.Mutex
+	blockedAudit map[string]time.Time // last "source blocked" audit entry per source
 }
 
 // New assembles a Server from configuration.
@@ -53,11 +64,18 @@ func New(cfg *config.Config, log *slog.Logger, hs *hsclient.Client, st *store.St
 		log:    log,
 		hs:     hs,
 		st:     st,
-		auth:   auth.New(st, cfg.AdminPassword, cfg.AdminPasswordHash, cfg.SessionLifetime, cfg.CookieSecure),
+		auth:   auth.New(st, cfg.AdminPassword, cfg.AdminPasswordHash, cfg.SessionLifetime, cfg.SessionMaxLifetime, cfg.CookieSecure),
 		policy: policy.New(hs, st, log, cfg.PolicyMode, cfg.PolicyFilePath, reloader),
 		dns:    dnsrecords.New(cfg.ExtraRecordsPath, st),
 		docker: docker,
 		health: newHealthMonitor(hs, log),
+
+		blockedAudit: map[string]time.Time{},
+	}
+	if ended, err := s.auth.SyncCredential(); err != nil {
+		log.Warn("could not check whether the admin password changed", "err", err)
+	} else if ended {
+		log.Info("the admin password changed since the last start; all sessions were ended")
 	}
 	return s
 }
@@ -71,6 +89,13 @@ func (s *Server) Run(ctx context.Context) error {
 		Addr:              s.cfg.ListenAddr,
 		Handler:           s.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
+		// Bodies are small JSON (1 MiB cap). The write timeout covers the
+		// slowest handler: a policy save makes up to three headscale calls,
+		// each bounded by the 30s client timeout.
+		ReadTimeout:    30 * time.Second,
+		WriteTimeout:   2 * time.Minute,
+		IdleTimeout:    2 * time.Minute,
+		MaxHeaderBytes: 64 << 10,
 	}
 	errCh := make(chan error, 1)
 	go func() { errCh <- srv.ListenAndServe() }()
@@ -86,7 +111,18 @@ func (s *Server) Run(ctx context.Context) error {
 	}
 }
 
+// Retention of Head-Control's own history. Nothing here is tailnet state.
+const (
+	auditRetention       = 90 * 24 * time.Hour
+	handoffRetention     = 90 * 24 * time.Hour
+	keepPolicyVersions   = 200 // every save and every externally observed change adds one
+	keepDNSRecordHistory = 100
+)
+
+// housekeeping prunes expired sessions and old history at start and then
+// hourly, so the database does not grow without bound.
 func (s *Server) housekeeping(ctx context.Context) {
+	s.prune()
 	t := time.NewTicker(time.Hour)
 	defer t.Stop()
 	for {
@@ -94,17 +130,32 @@ func (s *Server) housekeeping(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			s.st.PruneSessions()
-			s.st.PruneAudit(90 * 24 * time.Hour)
+			s.prune()
 		}
 	}
+}
+
+func (s *Server) prune() {
+	warn := func(what string, err error) {
+		if err != nil {
+			s.log.Warn("housekeeping failed", "task", what, "err", err)
+		}
+	}
+	warn("sessions", s.st.PruneSessions())
+	warn("audit log", s.st.PruneAudit(auditRetention))
+	_, err := s.st.PrunePolicyVersions(keepPolicyVersions)
+	warn("policy history", err)
+	_, err = s.st.PruneExtraRecordsVersions(keepDNSRecordHistory)
+	warn("dns record history", err)
+	_, err = s.st.PruneHandoffs(handoffRetention)
+	warn("registration history", err)
 }
 
 // Handler builds the full HTTP handler (API + SPA), honoring BASE_PATH.
 func (s *Server) Handler() http.Handler {
 	r := chi.NewRouter()
 	r.Use(chimw.Recoverer)
-	r.Use(securityHeaders)
+	r.Use(securityHeaders(s.cfg.CookieSecure))
 
 	r.Route("/api", s.apiRoutes)
 	r.NotFound(webui.SPAHandler(s.cfg.BasePath, s.log))
@@ -132,6 +183,7 @@ func (s *Server) apiRoutes(r chi.Router) {
 		r.Use(s.requireCSRF)
 
 		r.Post("/auth/logout", s.handleLogout)
+		r.Post("/auth/logout-all", s.handleLogoutAll)
 
 		r.Get("/meta", s.handleMeta)
 		r.Get("/overview", s.handleOverview)
@@ -170,6 +222,7 @@ func (s *Server) apiRoutes(r chi.Router) {
 		r.Get("/policy", s.handleGetPolicy)
 		r.Put("/policy", s.handleSetPolicy)
 		r.Post("/policy/check", s.handleCheckPolicy)
+		r.Post("/policy/reload-confirmed", s.handleConfirmPolicyReload)
 		r.Get("/policy/versions", s.handleListPolicyVersions)
 		r.Get("/policy/versions/{id}", s.handleGetPolicyVersion)
 		r.Get("/policy/model", s.handleGetPolicyModel)

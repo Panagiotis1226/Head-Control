@@ -13,7 +13,7 @@ Tailscale control-plane experience, for your own coordination server.
 - **The headscale API key never touches your browser.** Head-Control's Go backend holds it
   server-side and proxies everything same-origin — no CORS setup, no key in localStorage
   (the two problems that plague most headscale UIs).
-- **Complete API coverage.** Every one of headscale v0.29.3's 29 REST operations is wired into the
+- **Complete API coverage.** Every one of headscale v0.29.x's 29 REST operations is wired into the
   UI — machines, users, routes, pre-auth keys, API keys, policy, registration approval, health.
 - **ACL editing in both policy modes.** `database` mode saves through the API; `file` mode writes
   the mounted policy file atomically and reloads headscale via an opt-in Docker integration.
@@ -26,8 +26,8 @@ Tailscale control-plane experience, for your own coordination server.
 
 ![Head-Control dashboard — fleet overview with health warnings for offline subnet routers](docs/screenshots/dashboard.png)
 
-> **Compatibility:** Head-Control 1.x targets **headscale v0.29.0 – v0.29.3** (tested against
-> v0.29.3). Headscale 0.26–0.28 are unsupported (different node/key APIs). Headscale 0.30 changes
+> **Compatibility:** Head-Control 0.x targets **headscale v0.29.0 – v0.29.8** (tested against
+> v0.29.8). Headscale 0.26–0.28 are unsupported (different node/key APIs). Headscale 0.30 changes
 > the API fundamentally (gRPC removal, new error format) and will need the next Head-Control major.
 > The UI detects your server version at runtime and warns on mismatch.
 
@@ -108,8 +108,9 @@ docker compose up -d
 
 **8. Log in.** Open `http://<your-vps-ip>:8000`, enter the password from step 4. Done.
 
-For anything internet-facing, put TLS in front (Caddy makes this a 3-line config) and remove the
-`COOKIE_SECURE` override. If something misbehaves, `docker compose logs head-control` says why —
+For anything internet-facing, put TLS in front (Caddy makes this a 3-line config), remove the
+`COOKIE_SECURE` override, and set `TRUSTED_PROXIES` to the proxy's address so the login rate limit
+applies per visitor instead of to the proxy as a whole. If something misbehaves, `docker compose logs head-control` says why —
 misconfiguration fails loudly with an explanation, not silently.
 
 ## Configuration (environment variables)
@@ -119,12 +120,15 @@ misconfiguration fails loudly with an explanation, not silently.
 | `HEADSCALE_URL` | ✔ | — | How this container reaches headscale (e.g. `http://headscale:8080`) |
 | `HEADSCALE_API_KEY` (or `_FILE`) | ✔ | — | From `headscale apikeys create` |
 | `ADMIN_PASSWORD_HASH` or `ADMIN_PASSWORD` (or `ADMIN_PASSWORD_FILE`) | ✔ | — | UI login; bcrypt hash preferred (`hash-password` subcommand). **Single-quote the hash in `.env`** (`'$2b$10$…'`) — compose interpolates `$` |
+| `ADMIN_PASSWORD_MIN_LENGTH` | | `0` (off) | Refuse to start when a plaintext `ADMIN_PASSWORD` is shorter than this many characters. Cannot check `ADMIN_PASSWORD_HASH` |
 | `PUBLIC_SERVER_URL` | | `HEADSCALE_URL` | Client-facing URL used in copyable `tailscale up` commands |
 | `LISTEN_ADDR` | | `:8000` | Bind address |
 | `BASE_PATH` | | `/` | Serve under a sub-path (e.g. `/admin`) — runtime, no rebuild |
 | `DATA_DIR` | | `/data` | SQLite (sessions, audit log, policy history) |
 | `COOKIE_SECURE` | | `true` | Set `false` only for plain-HTTP LAN use |
-| `SESSION_LIFETIME` | | `12h` | Login session lifetime (sliding) |
+| `SESSION_LIFETIME` | | `12h` | A session ends after this long without use (each use extends it) |
+| `SESSION_MAX_LIFETIME` | | `168h` | A session ends this long after login, however active it is |
+| `TRUSTED_PROXIES` | | — | IPs/CIDRs of your reverse proxy (e.g. `127.0.0.1,172.18.0.0/16`). Only connections from these may set the client address via `X-Forwarded-For`; leave empty when there is no proxy |
 | `POLICY_MODE` | | `auto` | `auto` \| `database` \| `file` |
 | `POLICY_FILE_PATH` | | — | Mount headscale's policy file to enable file-mode ACL editing |
 | `EXTRA_RECORDS_PATH` | | — | Mount headscale's `dns.extra_records_path` JSON to edit DNS records (hot-reloaded) |
@@ -141,10 +145,12 @@ misconfiguration fails loudly with an explanation, not silently.
 | headscale setting | What Head-Control does |
 |---|---|
 | `policy.mode: database` (recommended) | Full editor. Saves validate via `POST /policy/check` (against live users/nodes, including `tests`/`sshTests`), then apply instantly via `PUT /policy`. Nothing to mount. |
-| `policy.mode: file` | Mount the policy file into Head-Control (`POLICY_FILE_PATH`, shared volume with headscale). Saves validate, write atomically (`.tmp` → fsync → rename, keeping a `.bak`), then reload headscale — automatically via SIGHUP when the Docker integration is configured, otherwise the UI shows the one manual command. |
+| `policy.mode: file` | Mount the policy file into Head-Control (`POLICY_FILE_PATH`, shared volume with headscale). Saves validate, write atomically (`.tmp` → fsync → rename, keeping a `.bak`), then reload headscale — automatically via SIGHUP when the Docker integration is configured, otherwise the UI shows the one manual command and keeps a "reload pending" notice until you confirm you ran it (headscale cannot report which policy it has loaded). |
 
 Every save — and any change made outside the UI — is snapshotted into a local version history with
-diff and rollback. Rollback loads a version into the editor; nothing applies without validation.
+diff and rollback (the newest 200 versions are kept). Rollback loads a version into the editor;
+nothing applies without validation. If the policy changed since you opened the editor, saving
+asks before overwriting instead of silently replacing the other change.
 
 ![ACL editor in database mode with version history and headscale 0.29 policy hints](docs/screenshots/acl-editor.png)
 
@@ -189,27 +195,35 @@ autogroups. Changes accumulate in a draft and are applied in one reviewed save.
 ## Development
 
 ```bash
-# backend (Go ≥1.24): all tests incl. the pinned v0.29.3 API contract test
+# backend (Go ≥1.27): all tests incl. the pinned v0.29.3 API contract test
 go test ./...
 
-# frontend (Node 22 + pnpm)
+# frontend (Node 26 + pnpm 12)
 cd frontend && pnpm install && pnpm build
 
 # full image
 docker build -t head-control:dev .
 ```
 
-The repository pins headscale's v0.29.3 OpenAPI spec at `testdata/headscale-v0.29.3.swagger.json`;
-a contract test fails if the client and spec ever drift.
+The repository pins headscale's v0.29.3 OpenAPI spec at `testdata/headscale-v0.29.3.swagger.json`
+(unchanged through v0.29.8); a contract test fails if the client and spec ever drift. A separate
+workflow fails on known vulnerabilities in the Go toolchain, Go modules or shipped frontend
+packages (`govulncheck`, `pnpm audit --prod`) on every pull request and once a week.
 
 ### Releases
 
-Every push to `dev` publishes `ghcr.io/panagiotis1226/head-control:dev`. To release, add a version
-section to `CHANGELOG.md` (e.g. `## [0.1.4] — 2026-12-01`) and merge to `main`: the Release
-workflow notices the new version, runs the tests, publishes the image (`0.1.4`, `0.1`, `latest`,
-`hs-v0.29`), and creates the `v0.1.4` tag and GitHub Release from that changelog section. Merges
-that don't add a version publish nothing. Versions with a suffix (`0.2.0-rc1`) are published as
+Every push to `dev` publishes `ghcr.io/panagiotis1226/head-control:dev`. Its version follows the
+newest heading in `CHANGELOG.md`, like a release: `0.2.0-dev` while `dev` holds unreleased work,
+and plain `0.2.0` once `dev` and the release have the same content. To release, add a version
+section to `CHANGELOG.md` (e.g. `## [0.2.1] — 2027-01-15`) and merge to `main`: the Release
+workflow notices the new version, runs the tests, publishes the image (`0.2.1`, `0.2`, `latest`,
+`hs-v0.29`), and creates the `v0.2.1` tag and GitHub Release from that changelog section. Merges
+that don't add a version publish nothing. Versions with a suffix (`0.3.0-rc1`) are published as
 pre-releases and never move `latest`.
+
+Dependencies: Dependabot opens one grouped pull request a month per ecosystem (Go modules,
+frontend packages, GitHub Actions, Docker base images) against `dev`; nothing merges on its own.
+GitHub Actions are pinned to exact commits, and Dependabot keeps those pins current.
 
 ## AI disclosure
 
@@ -217,9 +231,8 @@ This is a vibe-coded project: the codebase was co-authored with **Claude** (Anth
 which wrote the bulk of the implementation under human direction, with human edits, review, and
 real-world testing on top. The design was researched against the headscale v0.29.3 source and
 the behavior verified end-to-end against a live headscale server before release — but you should
-weigh the AI co-authorship in your own trust assessment, as with any dependency. Commits carry
-`Co-Authored-By` trailers marking the AI's involvement. Bug reports are very welcome; they get
-fixed the same way the code was written.
+weigh the AI co-authorship in your own trust assessment, as with any dependency. Bug reports are
+very welcome; they get fixed the same way the code was written.
 
 ## Support
 

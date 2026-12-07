@@ -1,4 +1,4 @@
-# Full-stack example: headscale v0.29.3 + Head-Control + Caddy on ONE origin.
+# Full-stack example: headscale v0.29.8 + Head-Control + Caddy on ONE origin.
 # Caddy serves headscale at / and the UI at /admin — same-origin, zero CORS,
 # automatic HTTPS. Replace example.com and the email below.
 #
@@ -7,7 +7,7 @@
 
 services:
   headscale:
-    image: headscale/headscale:v0.29.3
+    image: headscale/headscale:v0.29.8
     restart: unless-stopped
     command: serve
     volumes:
@@ -23,6 +23,10 @@ services:
       HEADSCALE_API_KEY: ${HEADSCALE_API_KEY:?run `docker compose exec headscale headscale apikeys create` first}
       ADMIN_PASSWORD_HASH: ${ADMIN_PASSWORD_HASH:?generate with `docker run --rm -i ghcr.io/panagiotis1226/head-control:latest hash-password`}
       BASE_PATH: /admin
+      # Caddy is the only thing that reaches Head-Control (no published port), so
+      # its X-Forwarded-For is trusted: login limits then apply per visitor.
+      # Must match the subnet under "networks" below.
+      TRUSTED_PROXIES: 172.30.0.0/24
     volumes:
       - head-control-data:/data
     read_only: true
@@ -40,6 +44,14 @@ services:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy-data:/data
       - caddy-config:/config
+
+# A fixed subnet so TRUSTED_PROXIES can name it. Change both if 172.30.0.0/24
+# is already in use on this host.
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
 
 volumes:
   headscale-data:

@@ -6,6 +6,7 @@ import {
   useAudit,
   useBackfillIps,
   useDebugCreateNode,
+  useLogoutEverywhere,
   useMeta,
   usePurgeAudit,
   useUsers,
@@ -34,7 +35,7 @@ import {
   Th,
   useToast,
 } from "../components/ui";
-import { absoluteTime, relativeTime, userLabel } from "../lib/format";
+import { absoluteTime, durationWords, relativeTime, userLabel } from "../lib/format";
 
 type Tab = "server" | "audit" | "advanced";
 
@@ -54,9 +55,9 @@ export function SettingsPage() {
           <button
             key={value}
             onClick={() => setTab(value)}
-            className={`flex-1 rounded px-3 py-1.5 text-sm font-medium ${
+            className={`flex-1 rounded-sm px-3 py-1.5 text-sm font-medium ${
               tab === value
-                ? "bg-white text-slate-900 shadow dark:bg-slate-700 dark:text-slate-100"
+                ? "bg-white text-slate-900 shadow-sm dark:bg-slate-700 dark:text-slate-100"
                 : "text-slate-500"
             }`}
           >
@@ -89,6 +90,23 @@ function ServerTab() {
   const hs = m.headscale;
   return (
     <div className="space-y-4">
+      {m.proxyHint && (
+        <div className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-200">
+          <p className="font-medium">A reverse proxy seems to be in front of Head-Control, but it is not trusted yet</p>
+          <p className="mt-1">
+            Logins arrive from <Code>{m.proxyHint}</Code> with an <Code>X-Forwarded-For</Code> header. Until that
+            address is listed, the header is ignored and everyone behind it shares one login rate limit. If it is
+            your reverse proxy, set this on the Head-Control container and restart it:
+          </p>
+          <p className="mt-2 flex flex-wrap items-center gap-2">
+            <Code>{`TRUSTED_PROXIES=${m.proxyHint}`}</Code>
+            <CopyButton text={`TRUSTED_PROXIES=${m.proxyHint}`} />
+          </p>
+          <p className="mt-2 text-xs opacity-80">
+            No reverse proxy? Then ignore this: a client sent that header itself, and it was not believed.
+          </p>
+        </div>
+      )}
       <Card title="Headscale connection">
         <Row label="Status">
           {hs.reachable && hs.apiKeyValid && hs.databaseOk ? (
@@ -168,15 +186,66 @@ function ServerTab() {
         </Row>
       </Card>
 
+      <SessionsCard limits={m.session} />
+
       <Card title="About">
         <Row label="Head-Control version">{m.version}</Row>
         <Row label="Base path">{m.basePath || "/"}</Row>
         <p className="mt-2 text-xs text-slate-400">
-          Targets headscale v0.29.x (tested against v0.29.3). Headscale 0.30 changes the API (gRPC
+          Targets headscale v0.29.x (tested against v0.29.8). Headscale 0.30 changes the API (gRPC
           removal, new error format) and will need the next Head-Control release.
         </p>
       </Card>
     </div>
+  );
+}
+
+function SessionsCard({ limits }: { limits?: { idleSeconds: number; maxSeconds: number } }) {
+  const logoutAll = useLogoutEverywhere();
+  const toast = useToast();
+  const [confirming, setConfirming] = useState(false);
+  return (
+    <Card title="Sessions">
+      <p className="text-sm text-slate-600 dark:text-slate-300">
+        End every login session, on every device and browser, including this one. Use it if a
+        device was lost or someone else may have had access.
+      </p>
+      <p className="mt-1 text-xs text-slate-400">
+        Sessions also end on their own when the admin password is changed
+        {limits && (
+          <>
+            , after {durationWords(limits.idleSeconds)} without use, and {durationWords(limits.maxSeconds)} after
+            login
+          </>
+        )}
+        .
+      </p>
+      <div className="mt-3">
+        <Button variant="danger" onClick={() => setConfirming(true)}>
+          Log out everywhere…
+        </Button>
+      </div>
+      {confirming && (
+        <ConfirmDialog
+          title="Log out everywhere?"
+          danger
+          confirmLabel="Log out everywhere"
+          message="Every session ends immediately, including yours. You will need the admin password to sign in again."
+          busy={logoutAll.isPending}
+          onCancel={() => setConfirming(false)}
+          onConfirm={() =>
+            logoutAll.mutate(undefined, {
+              // Full reload clears the query cache and CSRF state and shows the login page.
+              onSuccess: () => window.location.reload(),
+              onError: (e) => {
+                setConfirming(false);
+                toast.error("Could not end the sessions", errorText(e));
+              },
+            })
+          }
+        />
+      )}
+    </Card>
   );
 }
 
@@ -364,7 +433,7 @@ function AdvancedTab() {
           </Button>
         </div>
         {dryRunChanges !== null && (
-          <ul className="mt-3 max-h-48 space-y-0.5 overflow-y-auto rounded bg-slate-50 p-2 font-mono text-xs dark:bg-slate-800">
+          <ul className="mt-3 max-h-48 space-y-0.5 overflow-y-auto rounded-sm bg-slate-50 p-2 font-mono text-xs dark:bg-slate-800">
             {dryRunChanges.length === 0 ? <li>no changes needed</li> : dryRunChanges.map((c, i) => <li key={i}>{c}</li>)}
           </ul>
         )}

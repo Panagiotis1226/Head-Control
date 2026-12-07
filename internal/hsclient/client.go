@@ -107,8 +107,16 @@ func (c *Client) APIKeyPrefix() string {
 // required). body (if non-nil) is JSON-encoded; out (if non-nil) receives the
 // decoded response.
 func (c *Client) do(ctx context.Context, method, path string, query url.Values, body, out any) error {
+	// path arrives already escaped (callers use url.PathEscape per segment).
+	// Set both forms so URL.String() sends it as is instead of escaping the
+	// "%" signs a second time.
 	u := *c.base
-	u.Path = strings.TrimRight(u.Path, "/") + "/api/v1" + path
+	escaped := strings.TrimRight(u.EscapedPath(), "/") + "/api/v1" + path
+	unescaped, err := url.PathUnescape(escaped)
+	if err != nil {
+		return fmt.Errorf("building request path: %w", err)
+	}
+	u.Path, u.RawPath = unescaped, escaped
 	if query != nil {
 		u.RawQuery = query.Encode()
 	}

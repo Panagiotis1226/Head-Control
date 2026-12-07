@@ -40,7 +40,7 @@ export function Button({
     <button
       className={cn(
         "inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm font-medium transition-colors",
-        "focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 disabled:cursor-not-allowed disabled:opacity-60",
+        "focus:outline-hidden focus-visible:ring-2 focus-visible:ring-indigo-500 disabled:cursor-not-allowed disabled:opacity-60",
         styles[variant],
         className,
       )}
@@ -63,7 +63,7 @@ export function Input(props: React.InputHTMLAttributes<HTMLInputElement>) {
       {...props}
       className={cn(
         "w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900",
-        "placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500",
+        "placeholder:text-slate-400 focus:border-indigo-500 focus:outline-hidden focus:ring-1 focus:ring-indigo-500",
         "dark:border-slate-600 dark:bg-slate-800 dark:text-slate-100",
         props.className,
       )}
@@ -77,7 +77,7 @@ export function Select(props: React.SelectHTMLAttributes<HTMLSelectElement>) {
       {...props}
       className={cn(
         "rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900",
-        "focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500",
+        "focus:border-indigo-500 focus:outline-hidden focus:ring-1 focus:ring-indigo-500",
         "dark:border-slate-600 dark:bg-slate-800 dark:text-slate-100",
         props.className,
       )}
@@ -94,7 +94,7 @@ export function Checkbox({
       <input
         type="checkbox"
         {...props}
-        className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 dark:border-slate-600"
+        className="h-4 w-4 rounded-sm border-slate-300 text-indigo-600 focus:ring-indigo-500 dark:border-slate-600"
       />
       {label}
     </label>
@@ -103,7 +103,7 @@ export function Checkbox({
 
 export function Field({ label, hint, children }: { label: ReactNode; hint?: ReactNode; children: ReactNode }) {
   return (
-    <label className="block space-y-1">
+    <label className="block [&>*+*]:mt-1">
       <span className="text-sm font-medium text-slate-700 dark:text-slate-200">{label}</span>
       {children}
       {hint && <span className="block text-xs text-slate-500 dark:text-slate-400">{hint}</span>}
@@ -152,7 +152,7 @@ export function Card({ title, actions, children, className }: { title?: ReactNod
   return (
     <section
       className={cn(
-        "rounded-lg border border-slate-200 bg-white shadow-sm dark:border-slate-700 dark:bg-slate-900",
+        "rounded-lg border border-slate-200 bg-white shadow-xs dark:border-slate-700 dark:bg-slate-900",
         className,
       )}
     >
@@ -213,7 +213,7 @@ export function Modal({
             <button
               onClick={onClose}
               aria-label="Close"
-              className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600 dark:hover:bg-slate-800"
+              className="rounded-sm p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600 dark:hover:bg-slate-800"
             >
               ✕
             </button>
@@ -324,7 +324,7 @@ export function RowMenu<K extends string>({
         ref={btnRef}
         onClick={toggle}
         onBlur={() => setTimeout(() => setOpen(false), 150)}
-        className="rounded px-2 py-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+        className="rounded-sm px-2 py-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
         aria-label="Actions"
       >
         ⋯

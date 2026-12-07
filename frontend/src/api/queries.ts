@@ -297,7 +297,7 @@ export const checkPolicy = (policy: string) =>
   post<{ valid: boolean }>("/api/policy/check", { policy });
 
 export const useSavePolicy = () =>
-  useInvalidating([["policy"], ["policy-model"], ["policy-versions"]], (v: { policy: string; comment?: string }) =>
+  useInvalidating([["policy"], ["policy-model"], ["policy-versions"]], (v: { policy: string; comment?: string; baseHash?: string }) =>
     put<PolicySaveResult>("/api/policy", v),
   );
 
@@ -305,6 +305,15 @@ export const useSavePolicyModel = () =>
   useInvalidating([["policy"], ["policy-model"], ["policy-versions"]], (v: PolicyModelSave) =>
     put<PolicyModelSaveResult>("/api/policy/model", v),
   );
+
+/** File mode: the admin reloaded headscale by hand; clears "reload pending". */
+export const useConfirmPolicyReload = () =>
+  useInvalidating([["policy"], ["policy-model"]], () => post<{ ok: boolean }>("/api/policy/reload-confirmed"));
+
+// Sessions
+/** Ends every login session on every device, including this one. */
+export const useLogoutEverywhere = () =>
+  useInvalidating([], () => post<{ ok: boolean }>("/api/auth/logout-all"));
 
 // DNS
 export const useSaveDnsRecords = () =>

@@ -6,11 +6,14 @@ package config
 
 import (
 	"fmt"
+	"net/netip"
+	"net/url"
 	"os"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // Supported headscale range for the runtime compatibility banner.
@@ -32,7 +35,13 @@ type Config struct {
 	BasePath        string // normalized: "" for root, else "/sub/path" (no trailing slash)
 	DataDir         string
 	CookieSecure    bool
-	SessionLifetime time.Duration
+	SessionLifetime time.Duration // sliding: extended while the session is used
+	// SessionMaxLifetime ends a session this long after login no matter how
+	// active it is.
+	SessionMaxLifetime time.Duration
+	// TrustedProxies lists the reverse proxies whose X-Forwarded-For header
+	// is believed when working out a client's address. Empty = never.
+	TrustedProxies []netip.Prefix
 
 	PolicyMode       string // "auto" | "database" | "file"
 	PolicyFilePath   string
@@ -50,6 +59,12 @@ type Config struct {
 	// PublicServerURL is the client-facing headscale URL used in copyable
 	// `tailscale up` commands (may differ from HeadscaleURL behind proxies).
 	PublicServerURL string
+
+	// AdminPasswordMinLength, when > 0, refuses to start with a plaintext
+	// ADMIN_PASSWORD shorter than this. Off by default.
+	AdminPasswordMinLength int
+	// Warnings are non-fatal findings about the configuration, logged at start.
+	Warnings []string
 }
 
 // FromEnv loads and validates configuration.
@@ -97,6 +112,21 @@ func FromEnv() (*Config, error) {
 			return nil, err
 		}
 	}
+	if c.AdminPasswordMinLength, err = envInt("ADMIN_PASSWORD_MIN_LENGTH", 0); err != nil {
+		return nil, err
+	}
+	if n := c.AdminPasswordMinLength; n > 0 {
+		switch {
+		case c.AdminPasswordHash != "":
+			// A hash does not reveal the password's length; nothing to check.
+			c.Warnings = append(c.Warnings, "ADMIN_PASSWORD_MIN_LENGTH cannot be checked against ADMIN_PASSWORD_HASH and was ignored")
+		case utf8.RuneCountInString(c.AdminPassword) < n:
+			return nil, fmt.Errorf("ADMIN_PASSWORD is shorter than ADMIN_PASSWORD_MIN_LENGTH (%d characters)", n)
+		}
+	}
+	if w := plainHTTPWarning(c.HeadscaleURL); w != "" {
+		c.Warnings = append(c.Warnings, w)
+	}
 
 	switch c.PolicyMode {
 	case "auto", "database", "file":
@@ -114,6 +144,16 @@ func FromEnv() (*Config, error) {
 		return nil, err
 	}
 	if c.SessionLifetime, err = envDuration("SESSION_LIFETIME", 12*time.Hour); err != nil {
+		return nil, err
+	}
+	if c.SessionMaxLifetime, err = envDuration("SESSION_MAX_LIFETIME", 7*24*time.Hour); err != nil {
+		return nil, err
+	}
+	if c.SessionMaxLifetime < c.SessionLifetime {
+		return nil, fmt.Errorf("SESSION_MAX_LIFETIME (%s) must not be shorter than SESSION_LIFETIME (%s)",
+			c.SessionMaxLifetime, c.SessionLifetime)
+	}
+	if c.TrustedProxies, err = parseTrustedProxies(os.Getenv("TRUSTED_PROXIES")); err != nil {
 		return nil, err
 	}
 	if c.HealthInterval, err = envDuration("HEALTH_INTERVAL", 30*time.Second); err != nil {
@@ -145,6 +185,52 @@ func envBool(key string, def bool) (bool, error) {
 		return false, fmt.Errorf("%s must be true or false (got %q)", key, v)
 	}
 	return b, nil
+}
+
+func envInt(key string, def int) (int, error) {
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
+		return def, nil
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 0 {
+		return 0, fmt.Errorf("%s must be a whole number, 0 or more (got %q)", key, v)
+	}
+	return n, nil
+}
+
+// privateNameSuffixes are DNS suffixes that never leave a private network.
+var privateNameSuffixes = []string{".local", ".localhost", ".internal", ".lan", ".home.arpa", ".test", ".ts.net"}
+
+// cgnat is the range tailnets (Tailscale/headscale) hand out addresses from.
+var cgnat = netip.MustParsePrefix("100.64.0.0/10")
+
+// plainHTTPWarning returns a warning when HEADSCALE_URL is plain http to a
+// host that looks like it is reached over a public network, where the API
+// key would travel unencrypted. Docker service names, private, loopback,
+// link-local and tailnet addresses and private DNS suffixes are fine.
+func plainHTTPWarning(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "http" {
+		return ""
+	}
+	host := strings.ToLower(u.Hostname())
+	if addr, err := netip.ParseAddr(host); err == nil {
+		addr = addr.Unmap()
+		if addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast() || cgnat.Contains(addr) {
+			return ""
+		}
+	} else {
+		if !strings.Contains(host, ".") || host == "localhost" {
+			return "" // single-label name: a Docker service or local host
+		}
+		for _, suffix := range privateNameSuffixes {
+			if strings.HasSuffix(host, suffix) {
+				return ""
+			}
+		}
+	}
+	return fmt.Sprintf("HEADSCALE_URL uses plain http to %s: the headscale API key is sent unencrypted unless that path is private (VPN, tailnet). Use https if it crosses a public network", host)
 }
 
 func envDuration(key string, def time.Duration) (time.Duration, error) {
@@ -200,6 +286,29 @@ func validateBcryptHash(hash string) error {
 				"inlining it in docker-compose.yaml ($$2b$$10$$...)", len(hash))
 	}
 	return fmt.Errorf("ADMIN_PASSWORD_HASH is not a bcrypt hash — generate one with the hash-password subcommand")
+}
+
+// parseTrustedProxies reads a comma-separated list of IP addresses and CIDR
+// ranges, e.g. "127.0.0.1, 172.18.0.0/16, fd00::/8".
+func parseTrustedProxies(v string) ([]netip.Prefix, error) {
+	var out []netip.Prefix
+	for _, item := range strings.Split(v, ",") {
+		item = strings.TrimSpace(item)
+		if item == "" {
+			continue
+		}
+		if p, err := netip.ParsePrefix(item); err == nil {
+			out = append(out, netip.PrefixFrom(p.Addr().Unmap(), p.Bits()).Masked())
+			continue
+		}
+		addr, err := netip.ParseAddr(item)
+		if err != nil {
+			return nil, fmt.Errorf("TRUSTED_PROXIES: %q is not an IP address or CIDR range (example: 127.0.0.1,172.18.0.0/16)", item)
+		}
+		addr = addr.Unmap()
+		out = append(out, netip.PrefixFrom(addr, addr.BitLen()))
+	}
+	return out, nil
 }
 
 func normalizeBasePath(p string) (string, error) {

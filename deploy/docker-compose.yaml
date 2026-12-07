@@ -31,6 +31,7 @@ services:
       # PUBLIC_SERVER_URL: https://headscale.example.com  # URL shown in copyable `tailscale up` commands
       # BASE_PATH: /admin              # serve the UI under a sub-path
       # COOKIE_SECURE: "false"         # only for plain-HTTP LAN use
+      # TRUSTED_PROXIES: 172.18.0.0/16 # your reverse proxy's address/network, so login limits apply per visitor
 
       # -- optional integrations (see deploy/examples/) --
       # POLICY_FILE_PATH: /etc/headscale/policy.hujson   # ACL editing when headscale uses policy.mode: file

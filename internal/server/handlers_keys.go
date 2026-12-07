@@ -3,7 +3,6 @@ package server
 import (
 	"fmt"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -47,7 +46,7 @@ func (s *Server) handleCreatePreAuthKey(w http.ResponseWriter, r *http.Request) 
 		User: req.User, Reusable: req.Reusable, Ephemeral: req.Ephemeral,
 		Expiration: req.Expiration, ACLTags: req.ACLTags,
 	})
-	cli := fmt.Sprintf("headscale preauthkeys create --user %s", req.User)
+	cli := fmt.Sprintf("headscale preauthkeys create --user %s", shq(req.User))
 	if req.Reusable {
 		cli += " --reusable"
 	}
@@ -55,7 +54,7 @@ func (s *Server) handleCreatePreAuthKey(w http.ResponseWriter, r *http.Request) 
 		cli += " --ephemeral"
 	}
 	if len(req.ACLTags) > 0 {
-		cli += " --tags " + strings.Join(req.ACLTags, ",")
+		cli += " --tags " + shqJoin(req.ACLTags, ",")
 	}
 	if err != nil {
 		s.audit(store.AuditEntry{Action: "preauthkey.create", Outcome: "error", Error: err.Error(), CLI: cli})
@@ -83,7 +82,7 @@ func (s *Server) handleExpirePreAuthKey(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	err := s.hs.ExpirePreAuthKey(r.Context(), req.ID)
-	cli := fmt.Sprintf("headscale preauthkeys expire --id %s", req.ID)
+	cli := fmt.Sprintf("headscale preauthkeys expire --id %s", shq(req.ID))
 	if err != nil {
 		s.audit(store.AuditEntry{Action: "preauthkey.expire", TargetType: "preauthkey", TargetID: req.ID, Outcome: "error", Error: err.Error(), CLI: cli})
 		writeUpstreamErr(w, err)
@@ -96,7 +95,7 @@ func (s *Server) handleExpirePreAuthKey(w http.ResponseWriter, r *http.Request) 
 func (s *Server) handleDeletePreAuthKey(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	err := s.hs.DeletePreAuthKey(r.Context(), id)
-	cli := fmt.Sprintf("headscale preauthkeys delete --id %s", id)
+	cli := fmt.Sprintf("headscale preauthkeys delete --id %s", shq(id))
 	if err != nil {
 		s.audit(store.AuditEntry{Action: "preauthkey.delete", TargetType: "preauthkey", TargetID: id, Outcome: "error", Error: err.Error(), CLI: cli})
 		writeUpstreamErr(w, err)
@@ -180,13 +179,32 @@ func (s *Server) handleExpireAPIKey(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "bad_request", "prefix or id is required")
 		return
 	}
-	if req.Prefix != "" && req.Prefix == s.hs.APIKeyPrefix() && !req.ConfirmSelfLockout {
+	// The self-lockout guard compares prefixes; a key addressed by id is
+	// looked up first so the guard cannot be skipped that way.
+	prefix := req.Prefix
+	if prefix == "" && !req.ConfirmSelfLockout {
+		keys, err := s.hs.ListAPIKeys(r.Context())
+		if err != nil {
+			writeUpstreamErr(w, err)
+			return
+		}
+		for _, k := range keys {
+			if k.ID == req.ID {
+				prefix = k.Prefix
+				break
+			}
+		}
+	}
+	if prefix != "" && prefix == s.hs.APIKeyPrefix() && !req.ConfirmSelfLockout {
 		writeErr(w, http.StatusConflict, "self_lockout",
 			"this is the API key Head-Control itself uses — expiring it will break this UI until HEADSCALE_API_KEY is updated. Pass confirmSelfLockout to proceed.")
 		return
 	}
 	err := s.hs.ExpireAPIKey(r.Context(), req.Prefix, req.ID)
-	cli := "headscale apikeys expire --prefix " + req.Prefix
+	cli := "headscale apikeys expire --prefix " + shq(req.Prefix)
+	if req.Prefix == "" {
+		cli = "headscale apikeys expire --id " + shq(req.ID)
+	}
 	if err != nil {
 		s.audit(store.AuditEntry{Action: "apikey.expire", TargetType: "apikey", TargetName: req.Prefix, Outcome: "error", Error: err.Error(), CLI: cli})
 		writeUpstreamErr(w, err)
@@ -204,7 +222,7 @@ func (s *Server) handleDeleteAPIKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	err := s.hs.DeleteAPIKey(r.Context(), prefix)
-	cli := "headscale apikeys delete --prefix " + prefix
+	cli := "headscale apikeys delete --prefix " + shq(prefix)
 	if err != nil {
 		s.audit(store.AuditEntry{Action: "apikey.delete", TargetType: "apikey", TargetName: prefix, Outcome: "error", Error: err.Error(), CLI: cli})
 		writeUpstreamErr(w, err)

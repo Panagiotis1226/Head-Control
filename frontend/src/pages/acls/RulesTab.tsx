@@ -178,7 +178,7 @@ function RuleCard({
   return (
     <li
       className={cn(
-        "rounded-lg border bg-white p-3 shadow-sm dark:bg-slate-900",
+        "rounded-lg border bg-white p-3 shadow-xs dark:bg-slate-900",
         rule.enabled ? "border-slate-200 dark:border-slate-700" : "border-dashed border-slate-300 opacity-60 dark:border-slate-600",
       )}
     >
@@ -195,7 +195,7 @@ function RuleCard({
             rule.enabled ? "bg-indigo-600" : "bg-slate-300 dark:bg-slate-600",
           )}
         >
-          <span className={cn("inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform", rule.enabled ? "translate-x-4" : "translate-x-0.5")} />
+          <span className={cn("inline-block h-4 w-4 transform rounded-full bg-white shadow-sm transition-transform", rule.enabled ? "translate-x-4" : "translate-x-0.5")} />
         </button>
 
         <div className="min-w-0 flex-1 space-y-1.5">

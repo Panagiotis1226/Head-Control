@@ -37,7 +37,14 @@ func (s *Server) handleMeta(w http.ResponseWriter, r *http.Request) {
 		dockerStatus = &st
 	}
 
+	// Set when logins arrive through what looks like an unlisted reverse proxy.
+	proxyHint := ""
+	if p := s.proxyHint.Load(); p != nil && len(s.cfg.TrustedProxies) == 0 {
+		proxyHint = *p
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
+		"proxyHint":       proxyHint,
 		"version":         Version,
 		"headscale":       hsStatus,
 		"headscaleUrl":    s.cfg.HeadscaleURL,
@@ -46,6 +53,11 @@ func (s *Server) handleMeta(w http.ResponseWriter, r *http.Request) {
 		"capabilities":    caps,
 		"docker":          dockerStatus,
 		"uiApiKeyPrefix":  s.hs.APIKeyPrefix(),
+		// Shown next to "Log out everywhere" so the UI states the real limits.
+		"session": map[string]int64{
+			"idleSeconds": int64(s.cfg.SessionLifetime.Seconds()),
+			"maxSeconds":  int64(s.cfg.SessionMaxLifetime.Seconds()),
+		},
 	})
 }
 

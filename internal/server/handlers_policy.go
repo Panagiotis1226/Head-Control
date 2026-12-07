@@ -40,12 +40,23 @@ func (s *Server) handleSetPolicy(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Policy  string `json:"policy"`
 		Comment string `json:"comment,omitempty"`
+		// BaseHash is the hash of the policy the editor loaded. When set,
+		// the save is refused if the policy changed since. Omit to overwrite.
+		BaseHash string `json:"baseHash,omitempty"`
 	}
 	if !decodeBody(w, r, &req) {
 		return
 	}
-	res, err := s.policy.Save(r.Context(), req.Policy, req.Comment)
+	res, err := s.policy.SaveIfUnchanged(r.Context(), req.Policy, req.Comment, req.BaseHash)
 	if err != nil {
+		var conflict *policy.ConflictError
+		if errors.As(err, &conflict) {
+			writeJSON(w, http.StatusConflict, map[string]any{
+				"error":   map[string]any{"code": "conflict", "message": conflict.Error()},
+				"current": conflict.Current,
+			})
+			return
+		}
 		s.audit(store.AuditEntry{Action: "policy.set", Outcome: "error", Error: err.Error(), CLI: "headscale policy set -f policy.hujson"})
 		writeUpstreamErr(w, err)
 		return
@@ -56,6 +67,18 @@ func (s *Server) handleSetPolicy(w http.ResponseWriter, r *http.Request) {
 	}
 	s.audit(store.AuditEntry{Action: "policy.set", Summary: summary, CLI: "headscale policy set -f policy.hujson"})
 	writeJSON(w, http.StatusOK, res)
+}
+
+// handleConfirmPolicyReload clears the "reload pending" state after the
+// admin reloaded headscale by hand (file mode without the Docker integration).
+func (s *Server) handleConfirmPolicyReload(w http.ResponseWriter, r *http.Request) {
+	if err := s.policy.ConfirmReload(); err != nil {
+		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	s.audit(store.AuditEntry{Action: "policy.reload_confirmed", Summary: "manual headscale reload confirmed",
+		CLI: "docker kill -s HUP headscale"})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (s *Server) handleListPolicyVersions(w http.ResponseWriter, r *http.Request) {

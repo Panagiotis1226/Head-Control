@@ -95,6 +95,40 @@ func (s *Store) GetPolicyVersion(id int64) (*PolicyVersion, error) {
 	return &v, nil
 }
 
+// PrunePolicyVersions keeps the newest keep policy snapshots and deletes the
+// rest; it returns how many were removed.
+func (s *Store) PrunePolicyVersions(keep int) (int64, error) {
+	return s.pruneNewest("policy_versions", keep)
+}
+
+// PruneExtraRecordsVersions keeps the newest keep DNS-record snapshots.
+func (s *Store) PruneExtraRecordsVersions(keep int) (int64, error) {
+	return s.pruneNewest("extra_records_versions", keep)
+}
+
+// pruneNewest deletes all but the keep highest ids of table. table is one of
+// the fixed names above, never caller input.
+func (s *Store) pruneNewest(table string, keep int) (int64, error) {
+	if keep < 0 {
+		keep = 0
+	}
+	res, err := s.db.Exec(
+		`DELETE FROM `+table+` WHERE id NOT IN (SELECT id FROM `+table+` ORDER BY id DESC LIMIT ?)`, keep)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+// PruneHandoffs removes registration history older than the retention window.
+func (s *Store) PruneHandoffs(retention time.Duration) (int64, error) {
+	res, err := s.db.Exec(`DELETE FROM registration_handoffs WHERE ts < ?`, time.Now().Add(-retention).Unix())
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
 // PurgePolicyVersions removes all snapshots.
 func (s *Store) PurgePolicyVersions() error {
 	_, err := s.db.Exec(`DELETE FROM policy_versions`)

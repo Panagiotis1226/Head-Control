@@ -2,6 +2,7 @@
 // confirm dialogs, show-once secret modal.
 
 import { useState, type ReactNode } from "react";
+import { useConfirmPolicyReload } from "../api/queries";
 import { Badge, Button, Checkbox, Modal, cn, useToast } from "./ui";
 
 export function CopyButton({ text, label }: { text: string; label?: string }) {
@@ -20,7 +21,7 @@ export function CopyButton({ text, label }: { text: string; label?: string }) {
         setCopied(true);
         setTimeout(() => setCopied(false), 1500);
       }}
-      className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs text-slate-500 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-300"
+      className="inline-flex items-center gap-1 rounded-sm px-1.5 py-0.5 text-xs text-slate-500 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-300"
       title="Copy to clipboard"
     >
       {copied ? "✓ copied" : label ?? "copy"}
@@ -37,7 +38,7 @@ export function Code({ children, block }: { children: string; block?: boolean })
     );
   }
   return (
-    <code className="rounded bg-slate-100 px-1 py-0.5 font-mono text-xs text-slate-800 dark:bg-slate-800 dark:text-slate-200">
+    <code className="rounded-sm bg-slate-100 px-1 py-0.5 font-mono text-xs text-slate-800 dark:bg-slate-800 dark:text-slate-200">
       {children}
     </code>
   );
@@ -219,4 +220,36 @@ export function SecretModal({
 export function errorText(err: unknown): string {
   if (err instanceof Error) return err.message;
   return String(err);
+}
+
+/**
+ * File-mode notice: Head-Control wrote the policy file but headscale has not
+ * been told to reload it, so the previous policy is still enforced. Headscale
+ * cannot report which policy it has loaded, so the admin confirms by hand.
+ */
+export function PolicyReloadPending() {
+  const confirm = useConfirmPolicyReload();
+  const toast = useToast();
+  return (
+    <div className="font-medium">
+      <p>
+        ⚠ Headscale has not reloaded the policy file yet — it is still enforcing the previous policy.
+      </p>
+      <p className="mt-1 font-normal">
+        Reload it with <Code>docker kill -s HUP headscale</Code> (or restart headscale), then confirm:
+      </p>
+      <Button
+        className="mt-2"
+        loading={confirm.isPending}
+        onClick={() =>
+          confirm.mutate(undefined, {
+            onSuccess: () => toast.success("Marked as reloaded"),
+            onError: (e) => toast.error("Could not update the reload status", errorText(e)),
+          })
+        }
+      >
+        I've reloaded headscale
+      </Button>
+    </div>
+  );
 }

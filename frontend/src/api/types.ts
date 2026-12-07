@@ -92,6 +92,13 @@ export interface Meta {
   };
   docker?: DockerStatus | null;
   uiApiKeyPrefix: string;
+  /**
+   * Address logins arrived from carrying X-Forwarded-For while TRUSTED_PROXIES
+   * is unset — probably an unlisted reverse proxy. Empty when there is none.
+   */
+  proxyHint?: string;
+  /** Configured session limits (SESSION_LIFETIME / SESSION_MAX_LIFETIME). */
+  session?: { idleSeconds: number; maxSeconds: number };
 }
 
 export interface Overview {
@@ -118,6 +125,8 @@ export interface AuditEntry {
 
 export interface PolicyState {
   policy: string;
+  /** Hash of `policy`; sent back as baseHash so a stale save is refused. */
+  hash: string;
   updatedAt?: string;
   mode: "unknown" | "database" | "file";
   writable: boolean;

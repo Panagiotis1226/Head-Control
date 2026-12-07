@@ -1,0 +1,38 @@
+name: Vulnerability scan
+
+# Runs on every pull request and every push to main or dev, and once a week on
+# main, so an advisory published after the last change still shows up. A
+# failed scheduled run is reported to the repository owner by GitHub.
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+  schedule:
+    - cron: "17 6 * * 1" # Mondays 06:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # Fails when the Go toolchain, a Go module or a shipped frontend package
+  # has a known vulnerability, so outdated versions cannot reach main unnoticed.
+  vulnerabilities:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27"
+          check-latest: true
+      - name: govulncheck (Go toolchain and modules)
+        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: frontend/package.json
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+      - name: pnpm audit (packages shipped to the browser)
+        run: pnpm audit --prod
+        working-directory: frontend
