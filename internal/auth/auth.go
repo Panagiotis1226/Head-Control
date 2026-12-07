@@ -5,9 +5,12 @@ package auth
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/hex"
 	"net/http"
 	"net/netip"
+	"strings"
 	"sync"
 	"time"
 
@@ -26,9 +29,10 @@ const (
 // Manager owns password verification and sessions.
 type Manager struct {
 	st           *store.Store
-	password     string // plaintext comparison (constant-time), if set
-	passwordHash string // bcrypt, preferred
-	lifetime     time.Duration
+	password     string        // plaintext comparison (constant-time), if set
+	passwordHash string        // bcrypt, preferred
+	lifetime     time.Duration // sliding: extended on use
+	maxLifetime  time.Duration // absolute: counted from login, never extended
 	secure       bool
 
 	mu        sync.Mutex
@@ -40,19 +44,87 @@ type Manager struct {
 	baseDelay time.Duration // failureDelay; shortened in tests
 }
 
-// New builds a Manager.
-func New(st *store.Store, password, passwordHash string, lifetime time.Duration, secureCookies bool) *Manager {
+// New builds a Manager. lifetime is the sliding session lifetime;
+// maxLifetime caps a session's total age regardless of activity.
+func New(st *store.Store, password, passwordHash string, lifetime, maxLifetime time.Duration, secureCookies bool) *Manager {
+	if maxLifetime < lifetime {
+		maxLifetime = lifetime
+	}
 	return &Manager{
 		st:           st,
 		password:     password,
 		passwordHash: passwordHash,
 		lifetime:     lifetime,
+		maxLifetime:  maxLifetime,
 		secure:       secureCookies,
 		attempts:     map[string][]time.Time{},
 		verifySem:    make(chan struct{}, maxConcurrentVerify),
 		now:          time.Now,
 		baseDelay:    failureDelay,
 	}
+}
+
+const kvCredential = "auth.credential_fingerprint"
+
+// SyncCredential ends every session when the admin password (or hash) is
+// not the one those sessions were created under, so rotating the password
+// actually locks out whoever held an old session. It reports whether
+// sessions were ended. The first run only records the credential.
+//
+// What is stored never helps recover the password: for ADMIN_PASSWORD_HASH
+// a SHA-256 of the hash, for a plaintext ADMIN_PASSWORD a bcrypt hash of it.
+func (m *Manager) SyncCredential() (ended bool, err error) {
+	stored, err := m.st.GetKV(kvCredential)
+	if err != nil {
+		return false, err
+	}
+	if stored != "" && m.credentialMatches(stored) {
+		return false, nil
+	}
+	fp, err := m.credentialFingerprint()
+	if err != nil {
+		return false, err
+	}
+	if stored != "" {
+		if err := m.st.DeleteAllSessions(); err != nil {
+			return false, err
+		}
+		ended = true
+	}
+	return ended, m.st.SetKV(kvCredential, fp)
+}
+
+const (
+	fpHashPrefix  = "hash:"     // + hex(sha256(ADMIN_PASSWORD_HASH))
+	fpPlainPrefix = "password:" // + bcrypt(hex(sha256(ADMIN_PASSWORD)))
+)
+
+// plainDigest shortens a plaintext password to a fixed length first: bcrypt
+// rejects input longer than 72 bytes.
+func plainDigest(password string) []byte {
+	sum := sha256.Sum256([]byte(password))
+	return []byte(hex.EncodeToString(sum[:]))
+}
+
+func (m *Manager) credentialFingerprint() (string, error) {
+	if m.passwordHash != "" {
+		sum := sha256.Sum256([]byte(m.passwordHash))
+		return fpHashPrefix + hex.EncodeToString(sum[:]), nil
+	}
+	h, err := bcrypt.GenerateFromPassword(plainDigest(m.password), bcrypt.DefaultCost)
+	if err != nil {
+		return "", err
+	}
+	return fpPlainPrefix + string(h), nil
+}
+
+func (m *Manager) credentialMatches(stored string) bool {
+	if m.passwordHash != "" {
+		fp, _ := m.credentialFingerprint()
+		return subtle.ConstantTimeCompare([]byte(stored), []byte(fp)) == 1
+	}
+	h, ok := strings.CutPrefix(stored, fpPlainPrefix)
+	return ok && bcrypt.CompareHashAndPassword([]byte(h), plainDigest(m.password)) == nil
 }
 
 func (m *Manager) cookieName() string {
@@ -254,33 +326,48 @@ func (m *Manager) Login(ctx context.Context, ip, candidate string) LoginResult {
 	return LoginBadPassword
 }
 
+// setCookie writes the session cookie (value "" with a past expiry clears it).
+func (m *Manager) setCookie(w http.ResponseWriter, basePath, value string, expires time.Time) {
+	c := &http.Cookie{
+		Name:     m.cookieName(),
+		Value:    value,
+		Path:     cookiePath(basePath, m.secure),
+		HttpOnly: true,
+		Secure:   m.secure,
+		SameSite: http.SameSiteLaxMode,
+		Expires:  expires,
+	}
+	if value == "" {
+		c.MaxAge = -1
+	}
+	http.SetCookie(w, c)
+}
+
 // StartSession mints a session and sets its cookie. Returns the CSRF token.
 func (m *Manager) StartSession(w http.ResponseWriter, basePath string) (string, error) {
 	token, sess, err := m.st.CreateSession(m.lifetime)
 	if err != nil {
 		return "", err
 	}
-	http.SetCookie(w, &http.Cookie{
-		Name:     m.cookieName(),
-		Value:    token,
-		Path:     cookiePath(basePath, m.secure),
-		HttpOnly: true,
-		Secure:   m.secure,
-		SameSite: http.SameSiteLaxMode,
-		Expires:  sess.ExpiresAt,
-	})
+	m.setCookie(w, basePath, token, sess.ExpiresAt)
 	return sess.CSRFToken, nil
 }
 
-// Session resolves the request's session, or nil.
-func (m *Manager) Session(r *http.Request) *store.Session {
+// Session resolves the request's session, or nil. When the lookup renewed
+// the session, the cookie is re-issued with the new expiry — otherwise the
+// browser would drop it at the time set at login while the server still
+// considers the session alive.
+func (m *Manager) Session(w http.ResponseWriter, r *http.Request, basePath string) *store.Session {
 	c, err := r.Cookie(m.cookieName())
 	if err != nil || c.Value == "" {
 		return nil
 	}
-	sess, err := m.st.GetSession(c.Value, m.lifetime)
-	if err != nil {
+	sess, err := m.st.GetSession(c.Value, m.lifetime, m.maxLifetime)
+	if err != nil || sess == nil {
 		return nil
+	}
+	if sess.Renewed {
+		m.setCookie(w, basePath, c.Value, sess.ExpiresAt)
 	}
 	return sess
 }
@@ -290,15 +377,17 @@ func (m *Manager) Logout(w http.ResponseWriter, r *http.Request, basePath string
 	if c, err := r.Cookie(m.cookieName()); err == nil && c.Value != "" {
 		m.st.DeleteSession(c.Value)
 	}
-	http.SetCookie(w, &http.Cookie{
-		Name:     m.cookieName(),
-		Value:    "",
-		Path:     cookiePath(basePath, m.secure),
-		HttpOnly: true,
-		Secure:   m.secure,
-		SameSite: http.SameSiteLaxMode,
-		MaxAge:   -1,
-	})
+	m.setCookie(w, basePath, "", time.Unix(0, 0))
+}
+
+// LogoutAll revokes every session, on every device, and clears this
+// browser's cookie.
+func (m *Manager) LogoutAll(w http.ResponseWriter, basePath string) error {
+	if err := m.st.DeleteAllSessions(); err != nil {
+		return err
+	}
+	m.setCookie(w, basePath, "", time.Unix(0, 0))
+	return nil
 }
 
 // cookiePath: __Host- cookies require Path=/; otherwise scope to the base path.

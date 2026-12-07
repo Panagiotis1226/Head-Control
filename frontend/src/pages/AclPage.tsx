@@ -19,7 +19,7 @@ import {
 } from "../api/queries";
 import type { PolicyVersion } from "../api/types";
 import { PageHeader } from "../components/Layout";
-import { CliHint, Code, errorText } from "../components/common";
+import { CliHint, Code, PolicyReloadPending, errorText } from "../components/common";
 import { Badge, Button, Card, Input, Modal, cn, useToast } from "../components/ui";
 import { relativeTime } from "../lib/format";
 
@@ -173,6 +173,8 @@ export function AclPage() {
             toast.error("Saved with warning", res.warning);
           } else if (res.reloadPending) {
             toast.success("Policy file written — reload headscale to apply");
+          } else if (res.mode === "file") {
+            toast.success("Policy file written — reload signal sent to headscale");
           } else {
             toast.success("Policy applied");
           }
@@ -374,9 +376,9 @@ function ModeBanner({ state }: { state: NonNullable<ReturnType<typeof usePolicy>
         </span>
         {!state.dockerReload && <Code>docker kill -s HUP headscale</Code>}
         {state.reloadPending && (
-          <p className="mt-1 font-medium">
-            ⚠ The file on disk differs from what headscale is serving — a reload is pending.
-          </p>
+          <div className="mt-2">
+            <PolicyReloadPending />
+          </div>
         )}
       </div>
     );

@@ -39,14 +39,15 @@ func newTestEnv(t *testing.T, mutate func(*config.Config)) *testEnv {
 	t.Cleanup(fake.Close)
 
 	cfg := &config.Config{
-		HeadscaleURL:    fake.URL(),
-		APIKey:          "hskey-api-uipfx-secret",
-		AdminPassword:   testPassword,
-		CookieSecure:    false, // httptest is plain HTTP
-		SessionLifetime: time.Hour,
-		PolicyMode:      "auto",
-		HealthInterval:  time.Hour,
-		PublicServerURL: fake.URL(),
+		HeadscaleURL:       fake.URL(),
+		APIKey:             "hskey-api-uipfx-secret",
+		AdminPassword:      testPassword,
+		CookieSecure:       false, // httptest is plain HTTP
+		SessionLifetime:    time.Hour,
+		SessionMaxLifetime: 24 * time.Hour,
+		PolicyMode:         "auto",
+		HealthInterval:     time.Hour,
+		PublicServerURL:    fake.URL(),
 	}
 	if mutate != nil {
 		mutate(cfg)
@@ -418,6 +419,81 @@ func TestPolicyFileModeFallback(t *testing.T) {
 	// A backup of the previous content exists.
 	if _, err := os.Stat(policyPath + ".bak"); err != nil {
 		t.Fatalf("expected .bak: %v", err)
+	}
+
+	// The pending reload must survive a page refresh. In file mode headscale
+	// answers GetPolicy with the file on disk, so comparing against it (as
+	// 0.1.3 did) always looked "in sync"; mirror that here.
+	env.fake.Mu.Lock()
+	env.fake.Policy = newPolicy
+	env.fake.Mu.Unlock()
+	pending := func(path string) bool {
+		t.Helper()
+		return decode[struct {
+			ReloadPending bool `json:"reloadPending"`
+		}](t, env.do("GET", path, nil, false)).ReloadPending
+	}
+	if !pending("/api/policy") || !pending("/api/policy/model") {
+		t.Fatal("reload must stay pending until headscale was reloaded")
+	}
+
+	// Confirming the manual reload needs CSRF and clears the state.
+	resp = env.do("POST", "/api/policy/reload-confirmed", nil, false)
+	resp.Body.Close()
+	if resp.StatusCode != 403 {
+		t.Fatalf("reload-confirmed without CSRF: got %d, want 403", resp.StatusCode)
+	}
+	resp = env.do("POST", "/api/policy/reload-confirmed", nil, true)
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("reload-confirmed: got %d", resp.StatusCode)
+	}
+	if pending("/api/policy") || pending("/api/policy/model") {
+		t.Fatal("reload still pending after it was confirmed")
+	}
+}
+
+// "Log out everywhere" ends the sessions of every browser, not just this one.
+func TestLogoutEverywhere(t *testing.T) {
+	env := newTestEnv(t, nil)
+	env.login()
+
+	// A second browser with its own session.
+	jar, _ := cookiejar.New(nil)
+	other := &testEnv{t: t, fake: env.fake, srv: env.srv, http: &http.Client{Jar: jar}, inner: env.inner}
+	other.login()
+
+	status := func(e *testEnv) int {
+		resp := e.do("GET", "/api/meta", nil, false)
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	if status(env) != 200 || status(other) != 200 {
+		t.Fatal("both browsers should be logged in")
+	}
+
+	resp := env.do("POST", "/api/auth/logout-all", nil, false)
+	resp.Body.Close()
+	if resp.StatusCode != 403 {
+		t.Fatalf("logout-all without CSRF: got %d, want 403", resp.StatusCode)
+	}
+	resp = env.do("POST", "/api/auth/logout-all", nil, true)
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("logout-all: got %d", resp.StatusCode)
+	}
+	if status(env) != 401 || status(other) != 401 {
+		t.Fatalf("after logout-all: this browser %d, other browser %d, want 401 for both", status(env), status(other))
+	}
+	// Logging in again works and the action is in the audit log.
+	env.login()
+	audit := decode[struct {
+		Entries []struct {
+			Action string `json:"action"`
+		} `json:"entries"`
+	}](t, env.do("GET", "/api/audit?action=auth.", nil, false))
+	if len(audit.Entries) == 0 || audit.Entries[0].Action != "auth.logout_all" {
+		t.Fatalf("expected an auth.logout_all audit entry, got %+v", audit.Entries)
 	}
 }
 

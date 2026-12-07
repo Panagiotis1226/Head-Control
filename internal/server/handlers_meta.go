@@ -46,6 +46,11 @@ func (s *Server) handleMeta(w http.ResponseWriter, r *http.Request) {
 		"capabilities":    caps,
 		"docker":          dockerStatus,
 		"uiApiKeyPrefix":  s.hs.APIKeyPrefix(),
+		// Shown next to "Log out everywhere" so the UI states the real limits.
+		"session": map[string]int64{
+			"idleSeconds": int64(s.cfg.SessionLifetime.Seconds()),
+			"maxSeconds":  int64(s.cfg.SessionMaxLifetime.Seconds()),
+		},
 	})
 }
 

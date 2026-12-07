@@ -56,11 +56,16 @@ func New(cfg *config.Config, log *slog.Logger, hs *hsclient.Client, st *store.St
 		log:    log,
 		hs:     hs,
 		st:     st,
-		auth:   auth.New(st, cfg.AdminPassword, cfg.AdminPasswordHash, cfg.SessionLifetime, cfg.CookieSecure),
+		auth:   auth.New(st, cfg.AdminPassword, cfg.AdminPasswordHash, cfg.SessionLifetime, cfg.SessionMaxLifetime, cfg.CookieSecure),
 		policy: policy.New(hs, st, log, cfg.PolicyMode, cfg.PolicyFilePath, reloader),
 		dns:    dnsrecords.New(cfg.ExtraRecordsPath, st),
 		docker: docker,
 		health: newHealthMonitor(hs, log),
+	}
+	if ended, err := s.auth.SyncCredential(); err != nil {
+		log.Warn("could not check whether the admin password changed", "err", err)
+	} else if ended {
+		log.Info("the admin password changed since the last start; all sessions were ended")
 	}
 	return s
 }
@@ -142,6 +147,7 @@ func (s *Server) apiRoutes(r chi.Router) {
 		r.Use(s.requireCSRF)
 
 		r.Post("/auth/logout", s.handleLogout)
+		r.Post("/auth/logout-all", s.handleLogoutAll)
 
 		r.Get("/meta", s.handleMeta)
 		r.Get("/overview", s.handleOverview)
@@ -180,6 +186,7 @@ func (s *Server) apiRoutes(r chi.Router) {
 		r.Get("/policy", s.handleGetPolicy)
 		r.Put("/policy", s.handleSetPolicy)
 		r.Post("/policy/check", s.handleCheckPolicy)
+		r.Post("/policy/reload-confirmed", s.handleConfirmPolicyReload)
 		r.Get("/policy/versions", s.handleListPolicyVersions)
 		r.Get("/policy/versions/{id}", s.handleGetPolicyVersion)
 		r.Get("/policy/model", s.handleGetPolicyModel)

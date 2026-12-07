@@ -13,7 +13,14 @@ import (
 type Session struct {
 	CSRFToken string
 	ExpiresAt time.Time
+	// Renewed reports that this lookup pushed the expiry forward, so the
+	// caller should re-issue the cookie with the new ExpiresAt.
+	Renewed bool
 }
+
+// renewInterval throttles sliding renewal: a session is extended (one
+// database write and one Set-Cookie) at most this often, not on every request.
+const renewInterval = 5 * time.Minute
 
 func hashToken(token string) string {
 	sum := sha256.Sum256([]byte(token))
@@ -43,26 +50,44 @@ func (s *Store) CreateSession(lifetime time.Duration) (token string, sess *Sessi
 	return token, &Session{CSRFToken: csrf, ExpiresAt: exp}, nil
 }
 
-// GetSession resolves a cookie token to a live session, applying sliding
-// renewal: touching a session pushes its expiry forward by lifetime.
-func (s *Store) GetSession(token string, lifetime time.Duration) (*Session, error) {
+// GetSession resolves a cookie token to a live session. Using a session
+// pushes its expiry forward by lifetime (sliding renewal), but never past
+// maxAge after it was created: however active it is, a session ends then.
+// A session that is expired or past its maximum age is deleted.
+func (s *Store) GetSession(token string, lifetime, maxAge time.Duration) (*Session, error) {
 	h := hashToken(token)
 	var csrf string
-	var expiresAt int64
-	err := s.db.QueryRow(`SELECT csrf_token, expires_at FROM sessions WHERE token_hash = ?`, h).Scan(&csrf, &expiresAt)
+	var createdAt, expiresAt int64
+	err := s.db.QueryRow(`SELECT csrf_token, created_at, expires_at FROM sessions WHERE token_hash = ?`, h).
+		Scan(&csrf, &createdAt, &expiresAt)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	if time.Now().Unix() > expiresAt {
-		s.db.Exec(`DELETE FROM sessions WHERE token_hash = ?`, h)
+	nowT := time.Now()
+	hardEnd := time.Unix(createdAt, 0).Add(maxAge)
+	if nowT.Unix() > expiresAt || !nowT.Before(hardEnd) {
+		if _, err := s.db.Exec(`DELETE FROM sessions WHERE token_hash = ?`, h); err != nil {
+			return nil, err
+		}
 		return nil, nil
 	}
-	newExp := time.Now().Add(lifetime)
-	s.db.Exec(`UPDATE sessions SET last_seen = ?, expires_at = ? WHERE token_hash = ?`, now(), newExp.Unix(), h)
-	return &Session{CSRFToken: csrf, ExpiresAt: newExp}, nil
+	sess := &Session{CSRFToken: csrf, ExpiresAt: time.Unix(expiresAt, 0)}
+	newExp := nowT.Add(lifetime)
+	if newExp.After(hardEnd) {
+		newExp = hardEnd
+	}
+	if newExp.Sub(sess.ExpiresAt) >= renewInterval {
+		if _, err := s.db.Exec(`UPDATE sessions SET last_seen = ?, expires_at = ? WHERE token_hash = ?`,
+			nowT.Unix(), newExp.Unix(), h); err != nil {
+			return nil, err
+		}
+		sess.ExpiresAt = time.Unix(newExp.Unix(), 0)
+		sess.Renewed = true
+	}
+	return sess, nil
 }
 
 // DeleteSession logs one session out.

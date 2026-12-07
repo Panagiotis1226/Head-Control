@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/panagiotis1226/head-control/internal/auth"
+	"github.com/panagiotis1226/head-control/internal/store"
 )
 
 // maxLoginBody caps the login request body: a password, not a document.
@@ -50,9 +51,20 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+// handleLogoutAll ends every session on every device ("Log out everywhere").
+func (s *Server) handleLogoutAll(w http.ResponseWriter, r *http.Request) {
+	if err := s.auth.LogoutAll(w, s.cfg.BasePath); err != nil {
+		s.audit(store.AuditEntry{Action: "auth.logout_all", Outcome: "error", Error: err.Error()})
+		writeErr(w, http.StatusInternalServerError, "internal", "could not end the sessions")
+		return
+	}
+	s.audit(store.AuditEntry{Action: "auth.logout_all", Summary: "all sessions ended"})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
 // handleSession lets the SPA discover login state + its CSRF token.
 func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
-	sess := s.auth.Session(r)
+	sess := s.auth.Session(w, r, s.cfg.BasePath)
 	if sess == nil {
 		writeJSON(w, http.StatusOK, map[string]any{"authenticated": false})
 		return

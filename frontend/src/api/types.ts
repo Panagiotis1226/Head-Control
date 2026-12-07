@@ -92,6 +92,8 @@ export interface Meta {
   };
   docker?: DockerStatus | null;
   uiApiKeyPrefix: string;
+  /** Configured session limits (SESSION_LIFETIME / SESSION_MAX_LIFETIME). */
+  session?: { idleSeconds: number; maxSeconds: number };
 }
 
 export interface Overview {

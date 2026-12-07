@@ -39,6 +39,13 @@ const (
 
 const kvDetectedMode = "policy.detected_mode"
 
+// kvPendingReload holds the hash of a policy file Head-Control wrote that
+// headscale has not been told to reload. Headscale's API cannot say which
+// policy it has loaded in file mode (GetPolicy returns the file on disk), so
+// this is tracked here: set after a write without a delivered reload signal,
+// cleared when the signal is delivered or the admin confirms a manual reload.
+const kvPendingReload = "policy.pending_reload_hash"
+
 // Reloader triggers a headscale policy reload (implemented by dockerint).
 type Reloader interface {
 	SignalHUP(ctx context.Context) error
@@ -125,7 +132,7 @@ func (m *Manager) Get(ctx context.Context) (*State, error) {
 		m.setMode(ModeDatabase)
 		st.Mode = string(ModeDatabase)
 	}
-	st.ReloadPending = m.reloadPending(p.Policy)
+	st.ReloadPending = m.reloadPending()
 	st.Writable = m.writable()
 	return st, nil
 }
@@ -162,6 +169,7 @@ func (m *Manager) Save(ctx context.Context, policyDoc, comment string) (*SaveRes
 		p, err := m.hs.SetPolicy(ctx, policyDoc)
 		if err == nil {
 			m.setMode(ModeDatabase)
+			m.setPendingReload("") // database mode applies immediately
 			id, _ := m.st.SavePolicyVersion(store.PolicyVersion{
 				Source: "ui", Mode: string(ModeDatabase), Content: policyDoc, Comment: comment,
 			})
@@ -186,6 +194,8 @@ func (m *Manager) Save(ctx context.Context, policyDoc, comment string) (*SaveRes
 	})
 	res := &SaveResult{Mode: string(ModeFile), VersionID: id}
 
+	// From here on headscale serves the old policy until it reloads the file.
+	m.setPendingReload(store.HashContent(policyDoc))
 	if m.reloader == nil {
 		res.ReloadPending = true
 		return res, nil
@@ -196,24 +206,23 @@ func (m *Manager) Save(ctx context.Context, policyDoc, comment string) (*SaveRes
 			". Reload manually: docker kill -s HUP <headscale-container>"
 		return res, nil
 	}
-	// Verify the reload took: headscale should now serve the new content.
-	deadline := time.Now().Add(5 * time.Second)
-	want := store.HashContent(policyDoc)
-	for time.Now().Before(deadline) {
-		p, err := m.hs.GetPolicy(ctx)
-		if err == nil && store.HashContent(p.Policy) == want {
-			res.Reloaded = true
-			return res, nil
-		}
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-time.After(500 * time.Millisecond):
-		}
-	}
-	res.ReloadPending = true
-	res.Warning = "policy file written and SIGHUP sent, but headscale still serves the previous policy. Check the headscale logs."
+	// The signal was delivered. Whether headscale finished reloading cannot
+	// be checked through its API; the policy passed headscale's own
+	// validation above, so a delivered signal is treated as applied.
+	m.setPendingReload("")
+	res.Reloaded = true
 	return res, nil
+}
+
+// ConfirmReload records that the admin reloaded headscale by hand.
+func (m *Manager) ConfirmReload() error {
+	return m.st.SetKV(kvPendingReload, "")
+}
+
+func (m *Manager) setPendingReload(hash string) {
+	if err := m.st.SetKV(kvPendingReload, hash); err != nil {
+		m.log.Warn("could not record the pending policy reload", "err", err)
+	}
 }
 
 // NotWritableError marks saves that cannot proceed in the current setup.
@@ -316,17 +325,17 @@ func (m *Manager) fileWritable() bool {
 	return true
 }
 
-// reloadPending reports whether the mounted file differs from what headscale
-// currently serves (file written, reload not yet happened).
-func (m *Manager) reloadPending(served string) bool {
-	if m.filePath == "" {
+// reloadPending reports whether Head-Control wrote the policy file and
+// headscale has not been told to reload it since.
+func (m *Manager) reloadPending() bool {
+	m.mu.Lock()
+	mode := m.mode
+	m.mu.Unlock()
+	if mode == ModeDatabase || m.filePath == "" {
 		return false
 	}
-	onDisk, err := os.ReadFile(m.filePath)
-	if err != nil {
-		return false
-	}
-	return store.HashContent(string(onDisk)) != store.HashContent(served)
+	pending, err := m.st.GetKV(kvPendingReload)
+	return err == nil && pending != ""
 }
 
 // snapshotIfChanged appends a history row when content differs from the

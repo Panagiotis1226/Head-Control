@@ -72,3 +72,12 @@ export function subnetRoutesOf(n: { availableRoutes?: string[]; approvedRoutes?:
     stale: approved.filter((r) => !advertisedSet.has(r)),
   };
 }
+
+/** "12 hours", "7 days", "90 minutes" — a configured duration in plain words. */
+export function durationWords(seconds: number): string {
+  const unit = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+  if (seconds % 86400 === 0 && seconds >= 2 * 86400) return unit(seconds / 86400, "day");
+  if (seconds % 3600 === 0 && seconds >= 3600) return unit(seconds / 3600, "hour");
+  if (seconds >= 60) return unit(Math.round(seconds / 60), "minute");
+  return unit(seconds, "second");
+}

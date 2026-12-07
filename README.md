@@ -124,7 +124,8 @@ misconfiguration fails loudly with an explanation, not silently.
 | `BASE_PATH` | | `/` | Serve under a sub-path (e.g. `/admin`) — runtime, no rebuild |
 | `DATA_DIR` | | `/data` | SQLite (sessions, audit log, policy history) |
 | `COOKIE_SECURE` | | `true` | Set `false` only for plain-HTTP LAN use |
-| `SESSION_LIFETIME` | | `12h` | Login session lifetime (sliding) |
+| `SESSION_LIFETIME` | | `12h` | A session ends after this long without use (each use extends it) |
+| `SESSION_MAX_LIFETIME` | | `168h` | A session ends this long after login, however active it is |
 | `TRUSTED_PROXIES` | | — | IPs/CIDRs of your reverse proxy (e.g. `127.0.0.1,172.18.0.0/16`). Only connections from these may set the client address via `X-Forwarded-For`; leave empty when there is no proxy |
 | `POLICY_MODE` | | `auto` | `auto` \| `database` \| `file` |
 | `POLICY_FILE_PATH` | | — | Mount headscale's policy file to enable file-mode ACL editing |

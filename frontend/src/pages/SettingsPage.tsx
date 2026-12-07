@@ -6,6 +6,7 @@ import {
   useAudit,
   useBackfillIps,
   useDebugCreateNode,
+  useLogoutEverywhere,
   useMeta,
   usePurgeAudit,
   useUsers,
@@ -34,7 +35,7 @@ import {
   Th,
   useToast,
 } from "../components/ui";
-import { absoluteTime, relativeTime, userLabel } from "../lib/format";
+import { absoluteTime, durationWords, relativeTime, userLabel } from "../lib/format";
 
 type Tab = "server" | "audit" | "advanced";
 
@@ -168,15 +169,66 @@ function ServerTab() {
         </Row>
       </Card>
 
+      <SessionsCard limits={m.session} />
+
       <Card title="About">
         <Row label="Head-Control version">{m.version}</Row>
         <Row label="Base path">{m.basePath || "/"}</Row>
         <p className="mt-2 text-xs text-slate-400">
-          Targets headscale v0.29.x (tested against v0.29.3). Headscale 0.30 changes the API (gRPC
+          Targets headscale v0.29.x (tested against v0.29.8). Headscale 0.30 changes the API (gRPC
           removal, new error format) and will need the next Head-Control release.
         </p>
       </Card>
     </div>
+  );
+}
+
+function SessionsCard({ limits }: { limits?: { idleSeconds: number; maxSeconds: number } }) {
+  const logoutAll = useLogoutEverywhere();
+  const toast = useToast();
+  const [confirming, setConfirming] = useState(false);
+  return (
+    <Card title="Sessions">
+      <p className="text-sm text-slate-600 dark:text-slate-300">
+        End every login session, on every device and browser, including this one. Use it if a
+        device was lost or someone else may have had access.
+      </p>
+      <p className="mt-1 text-xs text-slate-400">
+        Sessions also end on their own when the admin password is changed
+        {limits && (
+          <>
+            , after {durationWords(limits.idleSeconds)} without use, and {durationWords(limits.maxSeconds)} after
+            login
+          </>
+        )}
+        .
+      </p>
+      <div className="mt-3">
+        <Button variant="danger" onClick={() => setConfirming(true)}>
+          Log out everywhere…
+        </Button>
+      </div>
+      {confirming && (
+        <ConfirmDialog
+          title="Log out everywhere?"
+          danger
+          confirmLabel="Log out everywhere"
+          message="Every session ends immediately, including yours. You will need the admin password to sign in again."
+          busy={logoutAll.isPending}
+          onCancel={() => setConfirming(false)}
+          onConfirm={() =>
+            logoutAll.mutate(undefined, {
+              // Full reload clears the query cache and CSRF state and shows the login page.
+              onSuccess: () => window.location.reload(),
+              onError: (e) => {
+                setConfirming(false);
+                toast.error("Could not end the sessions", errorText(e));
+              },
+            })
+          }
+        />
+      )}
+    </Card>
   );
 }
 

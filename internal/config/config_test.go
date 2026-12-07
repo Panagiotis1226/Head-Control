@@ -3,6 +3,7 @@ package config
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestValidateBcryptHash(t *testing.T) {
@@ -48,5 +49,25 @@ func TestParseTrustedProxies(t *testing.T) {
 	}
 	if _, err := parseTrustedProxies("127.0.0.1, proxy.local"); err == nil {
 		t.Error("a hostname must be rejected")
+	}
+}
+
+func TestSessionMaxLifetime(t *testing.T) {
+	t.Setenv("HEADSCALE_URL", "http://headscale:8080")
+	t.Setenv("HEADSCALE_API_KEY", "hskey-api-x-y")
+	t.Setenv("ADMIN_PASSWORD", "a-long-enough-password")
+
+	c, err := FromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.SessionLifetime != 12*time.Hour || c.SessionMaxLifetime != 7*24*time.Hour {
+		t.Fatalf("defaults: lifetime %v, max %v", c.SessionLifetime, c.SessionMaxLifetime)
+	}
+
+	t.Setenv("SESSION_LIFETIME", "48h")
+	t.Setenv("SESSION_MAX_LIFETIME", "24h")
+	if _, err := FromEnv(); err == nil || !strings.Contains(err.Error(), "SESSION_MAX_LIFETIME") {
+		t.Fatalf("a maximum shorter than the idle lifetime must be rejected, got %v", err)
 	}
 }

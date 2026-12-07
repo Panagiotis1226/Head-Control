@@ -33,7 +33,10 @@ type Config struct {
 	BasePath        string // normalized: "" for root, else "/sub/path" (no trailing slash)
 	DataDir         string
 	CookieSecure    bool
-	SessionLifetime time.Duration
+	SessionLifetime time.Duration // sliding: extended while the session is used
+	// SessionMaxLifetime ends a session this long after login no matter how
+	// active it is.
+	SessionMaxLifetime time.Duration
 	// TrustedProxies lists the reverse proxies whose X-Forwarded-For header
 	// is believed when working out a client's address. Empty = never.
 	TrustedProxies []netip.Prefix
@@ -119,6 +122,13 @@ func FromEnv() (*Config, error) {
 	}
 	if c.SessionLifetime, err = envDuration("SESSION_LIFETIME", 12*time.Hour); err != nil {
 		return nil, err
+	}
+	if c.SessionMaxLifetime, err = envDuration("SESSION_MAX_LIFETIME", 7*24*time.Hour); err != nil {
+		return nil, err
+	}
+	if c.SessionMaxLifetime < c.SessionLifetime {
+		return nil, fmt.Errorf("SESSION_MAX_LIFETIME (%s) must not be shorter than SESSION_LIFETIME (%s)",
+			c.SessionMaxLifetime, c.SessionLifetime)
 	}
 	if c.TrustedProxies, err = parseTrustedProxies(os.Getenv("TRUSTED_PROXIES")); err != nil {
 		return nil, err

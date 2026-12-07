@@ -6,7 +6,7 @@
 |---|---|---|
 | Headscale API key | Head-Control container env (server-side only) | Never sent to the browser — the browser talks only to Head-Control, same-origin. This is the key design difference from localStorage-based headscale UIs. |
 | Admin password | Env var; bcrypt hash recommended (`hash-password` subcommand) | Plaintext comparison is constant-time; hash keeps the password out of `docker inspect`. `_FILE` variants support compose secrets. |
-| Session tokens | Browser cookie + SHA-256 in SQLite | `__Host-` prefixed, `Secure`, `HttpOnly`, `SameSite=Lax`; revocable server-side; 12h sliding lifetime. |
+| Session tokens | Browser cookie + SHA-256 in SQLite | `__Host-` prefixed, `Secure`, `HttpOnly`, `SameSite=Lax` (plain name and no `Secure` with `COOKIE_SECURE=false`); revocable server-side; end after 12h without use and at most 7 days after login. |
 | Pre-auth / API key secrets | Shown once at creation, never stored | Headscale bcrypt-hashes them at rest (0.28+); Head-Control's audit log records metadata only. |
 
 ## Login hardening
@@ -17,8 +17,17 @@ counted before the password is checked, so parallel requests cannot outrun the l
 successful login does not use up the allowance. There is no limit shared by all clients — it
 would let anyone lock the administrator out; instead, a burst of failures from anywhere makes
 each further failure slower (up to 3s), and at most four password checks run at a time.
-Uniform 401 responses, bcrypt verification, sessions revocable by logout. CSRF: per-session token
-required in `X-CSRF-Token` on every mutation, on top of `SameSite=Lax`.
+Uniform 401 responses, bcrypt verification. CSRF: per-session token required in `X-CSRF-Token` on
+every mutation, on top of `SameSite=Lax`.
+
+## Sessions
+
+A session ends when you log out, after `SESSION_LIFETIME` (12h) without use, and
+`SESSION_MAX_LIFETIME` (7 days) after login no matter how active it is. **Settings → Log out
+everywhere** ends every session on every device at once. Changing `ADMIN_PASSWORD` or
+`ADMIN_PASSWORD_HASH` does the same at the next start, so rotating the password locks out anyone
+holding an old session. Sessions are stored in the database and therefore survive a restart;
+restarting alone does not log anyone out.
 
 The client address is the TCP peer. `X-Forwarded-For` is honoured only from the addresses listed
 in `TRUSTED_PROXIES` (your reverse proxy); from anyone else it is ignored, because any client can

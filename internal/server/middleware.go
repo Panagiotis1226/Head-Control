@@ -44,7 +44,7 @@ func securityHeaders(hsts bool) func(http.Handler) http.Handler {
 // requireAuth gates the API behind a valid session and stashes it in context.
 func (s *Server) requireAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		sess := s.auth.Session(r)
+		sess := s.auth.Session(w, r, s.cfg.BasePath)
 		if sess == nil {
 			writeErr(w, http.StatusUnauthorized, "unauthenticated", "not logged in")
 			return

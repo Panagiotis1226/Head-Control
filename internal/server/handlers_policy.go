@@ -58,6 +58,18 @@ func (s *Server) handleSetPolicy(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, res)
 }
 
+// handleConfirmPolicyReload clears the "reload pending" state after the
+// admin reloaded headscale by hand (file mode without the Docker integration).
+func (s *Server) handleConfirmPolicyReload(w http.ResponseWriter, r *http.Request) {
+	if err := s.policy.ConfirmReload(); err != nil {
+		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	s.audit(store.AuditEntry{Action: "policy.reload_confirmed", Summary: "manual headscale reload confirmed",
+		CLI: "docker kill -s HUP headscale"})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
 func (s *Server) handleListPolicyVersions(w http.ResponseWriter, r *http.Request) {
 	versions, err := s.policy.Versions(100)
 	if err != nil {

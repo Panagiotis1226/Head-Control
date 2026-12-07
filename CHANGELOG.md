@@ -26,8 +26,23 @@ All notable changes to Head-Control are documented here. The format follows
   parser moved from the archived `gopkg.in/yaml.v3` to the maintained `go.yaml.in/yaml/v4`.
   Images build on Node 26 and distroless Debian 13.
 - CI runs `govulncheck` and `pnpm audit` and fails on known vulnerabilities.
+- Sessions can now be ended: **Settings → Log out everywhere** ends every session on every
+  device, and changing the admin password (or hash) ends them at the next start. Before, a
+  stolen session kept working after a password change and the documentation wrongly said a
+  restart ended sessions.
+- A session ends at most 7 days after login however active it is (`SESSION_MAX_LIFETIME`); it
+  used to renew forever while in use.
+
+### Fixed
+- An active session no longer drops exactly 12 hours after login: the cookie is renewed together
+  with the session.
+- File mode (`policy.mode: file`): "reload pending" disappeared after a page refresh and a reload
+  was reported as verified although headscale cannot confirm it. The pending state is now kept
+  until the reload signal was delivered or you confirm a manual reload, and ACLs Beta shows it too.
 
 ### Changed
+- Tested against headscale v0.29.8 (REST API and policy handling unchanged since v0.29.7); the CI
+  smoke test runs a real v0.29.8.
 - Releases publish themselves: merging a new `CHANGELOG.md` version to `main` builds the image,
   tags the commit and creates the GitHub Release. Pushing a `v*` tag by hand still works.
 
