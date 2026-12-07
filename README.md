@@ -26,7 +26,7 @@ Tailscale control-plane experience, for your own coordination server.
 
 ![Head-Control dashboard — fleet overview with health warnings for offline subnet routers](docs/screenshots/dashboard.png)
 
-> **Compatibility:** Head-Control 1.x targets **headscale v0.29.0 – v0.29.8** (tested against
+> **Compatibility:** Head-Control 0.x targets **headscale v0.29.0 – v0.29.8** (tested against
 > v0.29.8). Headscale 0.26–0.28 are unsupported (different node/key APIs). Headscale 0.30 changes
 > the API fundamentally (gRPC removal, new error format) and will need the next Head-Control major.
 > The UI detects your server version at runtime and warns on mismatch.
@@ -213,11 +213,15 @@ packages (`govulncheck`, `pnpm audit --prod`) on every pull request and once a w
 ### Releases
 
 Every push to `dev` publishes `ghcr.io/panagiotis1226/head-control:dev`. To release, add a version
-section to `CHANGELOG.md` (e.g. `## [0.1.4] — 2026-12-01`) and merge to `main`: the Release
-workflow notices the new version, runs the tests, publishes the image (`0.1.4`, `0.1`, `latest`,
-`hs-v0.29`), and creates the `v0.1.4` tag and GitHub Release from that changelog section. Merges
-that don't add a version publish nothing. Versions with a suffix (`0.2.0-rc1`) are published as
+section to `CHANGELOG.md` (e.g. `## [0.2.1] — 2027-01-15`) and merge to `main`: the Release
+workflow notices the new version, runs the tests, publishes the image (`0.2.1`, `0.2`, `latest`,
+`hs-v0.29`), and creates the `v0.2.1` tag and GitHub Release from that changelog section. Merges
+that don't add a version publish nothing. Versions with a suffix (`0.3.0-rc1`) are published as
 pre-releases and never move `latest`.
+
+Dependencies: Dependabot opens one grouped pull request a month per ecosystem (Go modules,
+frontend packages, GitHub Actions, Docker base images) against `dev`; nothing merges on its own.
+GitHub Actions are pinned to exact commits, and Dependabot keeps those pins current.
 
 ## AI disclosure
 

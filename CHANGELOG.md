@@ -6,6 +6,20 @@ All notable changes to Head-Control are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] — 2026-12-07
+
+### Upgrade notes
+- **Behind a reverse proxy? Set `TRUSTED_PROXIES`** to the proxy's address or Docker network
+  (for example `TRUSTED_PROXIES=172.18.0.0/16`). `X-Forwarded-For` is no longer believed from
+  just any private address. Without the setting everything still works, but all visitors share
+  one login rate limit; Settings shows a notice with the exact value to use. Direct access
+  (no proxy) needs no change.
+- Sessions now end 7 days after login however active they are (`SESSION_MAX_LIFETIME`), and
+  changing the admin password logs everyone out at the next start.
+- Plain-HTTP installs (`COOKIE_SECURE=false`) keep working unchanged.
+- The oldest policy versions beyond the newest 200 are removed on first start.
+- No database migration; rolling back to 0.1.3 is safe.
+
 ### Security
 - The login rate limit could be bypassed by sending many requests at once (the limit was checked
   before a failure was recorded). Attempts are now counted before the password is verified, the
@@ -42,6 +56,11 @@ All notable changes to Head-Control are documented here. The format follows
   addresses do not trigger it.
 - New optional `ADMIN_PASSWORD_MIN_LENGTH`: refuse to start with a shorter plaintext
   `ADMIN_PASSWORD`. Off by default.
+- Logins are recorded in the audit log with their source address: successful logins, wrong
+  passwords, and sources that ran into the rate limit (one entry per source per minute). Before,
+  a guessing attempt was only visible in the container log.
+- GitHub Actions in the workflows are pinned to exact commits instead of movable version tags,
+  so a re-pointed tag cannot run in the workflow that publishes images.
 
 ### Fixed
 - An active session no longer drops exactly 12 hours after login: the cookie is renewed together
@@ -53,6 +72,7 @@ All notable changes to Head-Control are documented here. The format follows
   the key by id instead of prefix (API only; the UI uses the prefix).
 - Names containing characters such as spaces, `/` or `%` were escaped twice on the way to
   headscale and arrived mangled.
+- `/assets/` returned a listing of the bundled frontend files; it now returns the app.
 - Policy history, DNS record history and registration history no longer grow without bound: the
   newest 200 policy versions and 100 DNS snapshots are kept, registration history for 90 days.
 - File mode (`policy.mode: file`): "reload pending" disappeared after a page refresh and a reload
@@ -65,6 +85,10 @@ All notable changes to Head-Control are documented here. The format follows
 - The deployment examples use headscale v0.29.8, and the Caddy example sets `TRUSTED_PROXIES`.
 - Commits no longer carry `Co-Authored-By` trailers (see `AGENTS.md`); the README's AI disclosure
   no longer says they do.
+- Settings shows a notice when logins arrive through a reverse proxy that is not listed in
+  `TRUSTED_PROXIES`, with the value to set.
+- Dependabot opens a monthly pull request per ecosystem (Go modules, frontend packages, GitHub
+  Actions, Docker base images) against `dev`.
 - Releases publish themselves: merging a new `CHANGELOG.md` version to `main` builds the image,
   tags the commit and creates the GitHub Release. Pushing a `v*` tag by hand still works.
 
@@ -143,7 +167,8 @@ Initial release.
 - Contract test pinned to headscale v0.29.3's OpenAPI spec; CI smoke test against a real
   headscale.
 
-[Unreleased]: https://github.com/Panagiotis1226/Head-Control/compare/v0.1.3...HEAD
+[Unreleased]: https://github.com/Panagiotis1226/Head-Control/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/Panagiotis1226/Head-Control/compare/v0.1.3...v0.2.0
 [0.1.3]: https://github.com/Panagiotis1226/Head-Control/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/Panagiotis1226/Head-Control/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/Panagiotis1226/Head-Control/compare/v0.1.0...v0.1.1
