@@ -47,6 +47,11 @@ Terminate TLS in front of Head-Control. Two common shapes:
 Head-Control only ever talks to headscale server-side, so there is **no CORS to configure** —
 ever — regardless of which shape you pick.
 
+Set `TRUSTED_PROXIES` to the proxy's address or Docker network (e.g. `172.30.0.0/24`). Every
+request reaches Head-Control from the proxy, so without it all visitors share one login rate
+limit; with it the limit applies to each visitor's own address. Head-Control only believes
+`X-Forwarded-For` from the addresses you list. The full-stack example sets this up.
+
 Headscale's own proxying has sharp edges (non-standard WebSocket upgrade on POST, no Cloudflare
 proxying) — see the [headscale reverse-proxy docs](https://headscale.net/stable/ref/integration/reverse-proxy/).
 They apply to the headscale side only; Head-Control is a plain HTTP app.

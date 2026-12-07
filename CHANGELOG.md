@@ -62,6 +62,9 @@ All notable changes to Head-Control are documented here. The format follows
 ### Changed
 - Tested against headscale v0.29.8 (REST API and policy handling unchanged since v0.29.7); the CI
   smoke test runs a real v0.29.8.
+- The deployment examples use headscale v0.29.8, and the Caddy example sets `TRUSTED_PROXIES`.
+- Commits no longer carry `Co-Authored-By` trailers (see `AGENTS.md`); the README's AI disclosure
+  no longer says they do.
 - Releases publish themselves: merging a new `CHANGELOG.md` version to `main` builds the image,
   tags the commit and creates the GitHub Release. Pushing a `v*` tag by hand still works.
 
