@@ -82,3 +82,7 @@ always points at the newest release compatible with headscale 0.29.x.
 - **UI unreachable behind proxy at a sub-path** — set `BASE_PATH` to the same path the proxy strips
   or forwards (Head-Control expects the prefix to still be present, e.g. `/admin/api/...`).
 - **Plain-HTTP LAN use** — set `COOKIE_SECURE=false` or the session cookie will be dropped.
+- **"TRUSTED_PROXIES is not set" in the log, or logins rate-limited for everyone at once** — behind
+  a reverse proxy every request reaches Head-Control from the proxy's address. Set
+  `TRUSTED_PROXIES` to that address (or its Docker network, e.g. `172.18.0.0/16`) so the login
+  limit applies per visitor. Without a proxy, leave it unset.

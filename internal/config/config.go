@@ -6,6 +6,7 @@ package config
 
 import (
 	"fmt"
+	"net/netip"
 	"os"
 	"regexp"
 	"strconv"
@@ -33,6 +34,9 @@ type Config struct {
 	DataDir         string
 	CookieSecure    bool
 	SessionLifetime time.Duration
+	// TrustedProxies lists the reverse proxies whose X-Forwarded-For header
+	// is believed when working out a client's address. Empty = never.
+	TrustedProxies []netip.Prefix
 
 	PolicyMode       string // "auto" | "database" | "file"
 	PolicyFilePath   string
@@ -114,6 +118,9 @@ func FromEnv() (*Config, error) {
 		return nil, err
 	}
 	if c.SessionLifetime, err = envDuration("SESSION_LIFETIME", 12*time.Hour); err != nil {
+		return nil, err
+	}
+	if c.TrustedProxies, err = parseTrustedProxies(os.Getenv("TRUSTED_PROXIES")); err != nil {
 		return nil, err
 	}
 	if c.HealthInterval, err = envDuration("HEALTH_INTERVAL", 30*time.Second); err != nil {
@@ -200,6 +207,29 @@ func validateBcryptHash(hash string) error {
 				"inlining it in docker-compose.yaml ($$2b$$10$$...)", len(hash))
 	}
 	return fmt.Errorf("ADMIN_PASSWORD_HASH is not a bcrypt hash — generate one with the hash-password subcommand")
+}
+
+// parseTrustedProxies reads a comma-separated list of IP addresses and CIDR
+// ranges, e.g. "127.0.0.1, 172.18.0.0/16, fd00::/8".
+func parseTrustedProxies(v string) ([]netip.Prefix, error) {
+	var out []netip.Prefix
+	for _, item := range strings.Split(v, ",") {
+		item = strings.TrimSpace(item)
+		if item == "" {
+			continue
+		}
+		if p, err := netip.ParsePrefix(item); err == nil {
+			out = append(out, netip.PrefixFrom(p.Addr().Unmap(), p.Bits()).Masked())
+			continue
+		}
+		addr, err := netip.ParseAddr(item)
+		if err != nil {
+			return nil, fmt.Errorf("TRUSTED_PROXIES: %q is not an IP address or CIDR range (example: 127.0.0.1,172.18.0.0/16)", item)
+		}
+		addr = addr.Unmap()
+		out = append(out, netip.PrefixFrom(addr, addr.BitLen()))
+	}
+	return out, nil
 }
 
 func normalizeBasePath(p string) (string, error) {

@@ -7,6 +7,7 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -36,6 +37,8 @@ type Server struct {
 	dns    *dnsrecords.Manager
 	docker *dockerint.Client // nil when integration disabled
 	health *healthMonitor
+
+	warnProxy sync.Once // one-time hint about an unlisted reverse proxy
 }
 
 // New assembles a Server from configuration.
@@ -71,6 +74,13 @@ func (s *Server) Run(ctx context.Context) error {
 		Addr:              s.cfg.ListenAddr,
 		Handler:           s.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
+		// Bodies are small JSON (1 MiB cap). The write timeout covers the
+		// slowest handler: a policy save makes up to three headscale calls,
+		// each bounded by the 30s client timeout.
+		ReadTimeout:    30 * time.Second,
+		WriteTimeout:   2 * time.Minute,
+		IdleTimeout:    2 * time.Minute,
+		MaxHeaderBytes: 64 << 10,
 	}
 	errCh := make(chan error, 1)
 	go func() { errCh <- srv.ListenAndServe() }()
@@ -104,7 +114,7 @@ func (s *Server) housekeeping(ctx context.Context) {
 func (s *Server) Handler() http.Handler {
 	r := chi.NewRouter()
 	r.Use(chimw.Recoverer)
-	r.Use(securityHeaders)
+	r.Use(securityHeaders(s.cfg.CookieSecure))
 
 	r.Route("/api", s.apiRoutes)
 	r.NotFound(webui.SPAHandler(s.cfg.BasePath, s.log))

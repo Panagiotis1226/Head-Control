@@ -125,6 +125,7 @@ misconfiguration fails loudly with an explanation, not silently.
 | `DATA_DIR` | | `/data` | SQLite (sessions, audit log, policy history) |
 | `COOKIE_SECURE` | | `true` | Set `false` only for plain-HTTP LAN use |
 | `SESSION_LIFETIME` | | `12h` | Login session lifetime (sliding) |
+| `TRUSTED_PROXIES` | | — | IPs/CIDRs of your reverse proxy (e.g. `127.0.0.1,172.18.0.0/16`). Only connections from these may set the client address via `X-Forwarded-For`; leave empty when there is no proxy |
 | `POLICY_MODE` | | `auto` | `auto` \| `database` \| `file` |
 | `POLICY_FILE_PATH` | | — | Mount headscale's policy file to enable file-mode ACL editing |
 | `EXTRA_RECORDS_PATH` | | — | Mount headscale's `dns.extra_records_path` JSON to edit DNS records (hot-reloaded) |
@@ -189,10 +190,10 @@ autogroups. Changes accumulate in a draft and are applied in one reviewed save.
 ## Development
 
 ```bash
-# backend (Go ≥1.24): all tests incl. the pinned v0.29.3 API contract test
+# backend (Go ≥1.27): all tests incl. the pinned v0.29.3 API contract test
 go test ./...
 
-# frontend (Node 22 + pnpm)
+# frontend (Node 26 + pnpm 12)
 cd frontend && pnpm install && pnpm build
 
 # full image

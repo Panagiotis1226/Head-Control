@@ -84,7 +84,12 @@ func writeUpstreamErr(w http.ResponseWriter, err error) {
 
 // decodeBody reads a JSON request body into v (1MB cap).
 func decodeBody(w http.ResponseWriter, r *http.Request, v any) bool {
-	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	return decodeBodyLimit(w, r, v, 1<<20)
+}
+
+// decodeBodyLimit reads a JSON request body of at most limit bytes into v.
+func decodeBodyLimit(w http.ResponseWriter, r *http.Request, v any, limit int64) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil {

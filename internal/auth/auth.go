@@ -4,8 +4,10 @@
 package auth
 
 import (
+	"context"
 	"crypto/subtle"
 	"net/http"
+	"net/netip"
 	"sync"
 	"time"
 
@@ -29,8 +31,13 @@ type Manager struct {
 	lifetime     time.Duration
 	secure       bool
 
-	mu       sync.Mutex
-	failures map[string][]time.Time // per-IP login failures
+	mu        sync.Mutex
+	attempts  map[string][]time.Time // reserved login attempts per source, oldest first
+	failures  []time.Time            // failed logins from all sources, oldest first
+	lastSweep time.Time
+	verifySem chan struct{} // bounds concurrent password verification
+	now       func() time.Time
+	baseDelay time.Duration // failureDelay; shortened in tests
 }
 
 // New builds a Manager.
@@ -41,7 +48,10 @@ func New(st *store.Store, password, passwordHash string, lifetime time.Duration,
 		passwordHash: passwordHash,
 		lifetime:     lifetime,
 		secure:       secureCookies,
-		failures:     map[string][]time.Time{},
+		attempts:     map[string][]time.Time{},
+		verifySem:    make(chan struct{}, maxConcurrentVerify),
+		now:          time.Now,
+		baseDelay:    failureDelay,
 	}
 }
 
@@ -60,46 +70,188 @@ func (m *Manager) VerifyPassword(candidate string) bool {
 	return subtle.ConstantTimeCompare([]byte(m.password), []byte(candidate)) == 1
 }
 
-// Login rate limiting: max 5 failures per IP per minute, 20 globally.
+// Login rate limiting.
+//
+// Every login attempt is reserved against its source address BEFORE the
+// password is verified, under one lock, so parallel requests cannot all slip
+// past the check (the reservation is returned on a successful login). A
+// source that used up its attempts is refused until the window moves on.
+//
+// There is deliberately no global block: a limit shared by everyone lets any
+// stranger lock the administrator out. Instead, many recent failures from
+// all sources together make every further failure slower, and at most
+// maxConcurrentVerify password checks run at once, so a flood cannot pin the
+// CPU with bcrypt work.
 const (
-	perIPLimit   = 5
-	globalLimit  = 20
-	limitWindow  = time.Minute
-	failureDelay = 300 * time.Millisecond // uniform delay on failure
+	perIPLimit          = 5  // attempts per window from one public address
+	sharedPeerLimit     = 20 // ... from a loopback/private address (NAT, an unconfigured proxy)
+	limitWindow         = time.Minute
+	failureDelay        = 300 * time.Millisecond // uniform delay on failure
+	maxFailureDelay     = 3 * time.Second
+	pressureAfter       = 20 // failures per window before the delay starts growing
+	maxConcurrentVerify = 4
+	verifyQueueWait     = 10 * time.Second
 )
 
-// AllowAttempt reports whether ip may attempt a login now.
-func (m *Manager) AllowAttempt(ip string) bool {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	cutoff := time.Now().Add(-limitWindow)
-	total := 0
-	for k, times := range m.failures {
-		var kept []time.Time
-		for _, t := range times {
-			if t.After(cutoff) {
-				kept = append(kept, t)
-			}
-		}
-		if len(kept) == 0 {
-			delete(m.failures, k)
-			continue
-		}
-		m.failures[k] = kept
-		total += len(kept)
+// LoginResult is the outcome of one login attempt.
+type LoginResult int
+
+const (
+	LoginOK LoginResult = iota
+	LoginBadPassword
+	LoginRateLimited // this source used up its attempts
+	LoginBusy        // too many logins in flight; nothing was verified
+)
+
+// rateKey buckets a client address for rate limiting: IPv4 addresses stand
+// alone, IPv6 addresses are grouped by /64 (one subscriber controls a whole
+// /64, so per-address limits would be meaningless there).
+func rateKey(ip string) string {
+	addr, err := netip.ParseAddr(ip)
+	if err != nil {
+		return ip
 	}
-	if total >= globalLimit {
-		return false
+	addr = addr.Unmap()
+	if addr.Is6() {
+		if p, err := addr.Prefix(64); err == nil {
+			return p.String()
+		}
 	}
-	return len(m.failures[ip]) < perIPLimit
+	return addr.String()
 }
 
-// RecordFailure notes a failed attempt and applies the uniform delay.
-func (m *Manager) RecordFailure(ip string) {
+// limitFor returns how many attempts per window a source gets. Loopback and
+// private peers are usually many people behind one address (NAT, or a
+// reverse proxy that is not listed in TRUSTED_PROXIES), so they share a
+// larger allowance.
+func limitFor(ip string) int {
+	if addr, err := netip.ParseAddr(ip); err == nil {
+		addr = addr.Unmap()
+		if addr.IsLoopback() || addr.IsPrivate() {
+			return sharedPeerLimit
+		}
+	}
+	return perIPLimit
+}
+
+// prune drops timestamps older than the window from a time-ordered slice.
+func prune(times []time.Time, cutoff time.Time) []time.Time {
+	i := 0
+	for i < len(times) && !times[i].After(cutoff) {
+		i++
+	}
+	return times[i:]
+}
+
+// sweepLocked forgets sources with no recent attempts. It runs at most once
+// per window so a single request never pays for scanning the whole map.
+func (m *Manager) sweepLocked(now time.Time) {
+	if now.Sub(m.lastSweep) < limitWindow {
+		return
+	}
+	m.lastSweep = now
+	cutoff := now.Add(-limitWindow)
+	for k, times := range m.attempts {
+		if kept := prune(times, cutoff); len(kept) == 0 {
+			delete(m.attempts, k)
+		} else {
+			m.attempts[k] = kept
+		}
+	}
+}
+
+// Blocked reports whether ip has used up its attempts. It reserves nothing;
+// it only lets the handler turn a blocked source away before reading a body.
+func (m *Manager) Blocked(ip string) bool {
+	key := rateKey(ip)
 	m.mu.Lock()
-	m.failures[ip] = append(m.failures[ip], time.Now())
-	m.mu.Unlock()
-	time.Sleep(failureDelay)
+	defer m.mu.Unlock()
+	now := m.now()
+	m.sweepLocked(now)
+	m.attempts[key] = prune(m.attempts[key], now.Add(-limitWindow))
+	if len(m.attempts[key]) == 0 {
+		delete(m.attempts, key)
+		return false
+	}
+	return len(m.attempts[key]) >= limitFor(ip)
+}
+
+// reserve atomically claims one attempt for key, or reports the limit hit.
+func (m *Manager) reserve(key string, limit int) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := m.now()
+	m.sweepLocked(now)
+	times := prune(m.attempts[key], now.Add(-limitWindow))
+	if len(times) >= limit {
+		m.attempts[key] = times
+		return false
+	}
+	m.attempts[key] = append(times, now)
+	return true
+}
+
+// refund returns the most recent reservation of key (successful login, or an
+// attempt that never reached password verification).
+func (m *Manager) refund(key string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if times := m.attempts[key]; len(times) > 1 {
+		m.attempts[key] = times[:len(times)-1]
+	} else {
+		delete(m.attempts, key)
+	}
+}
+
+// recordFailure notes a failed attempt and returns how long to hold the
+// response: the uniform delay, doubling for every pressureAfter failures in
+// the window beyond the first batch, capped at maxFailureDelay.
+func (m *Manager) recordFailure() time.Duration {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := m.now()
+	m.failures = append(prune(m.failures, now.Add(-limitWindow)), now)
+	delay := m.baseDelay
+	for n := len(m.failures); n > pressureAfter && delay < maxFailureDelay; n -= pressureAfter {
+		delay *= 2
+	}
+	if delay > maxFailureDelay {
+		delay = maxFailureDelay
+	}
+	return delay
+}
+
+// Login runs one complete login attempt from ip: reserve, verify, account.
+// On a wrong password it blocks for the failure delay before returning.
+func (m *Manager) Login(ctx context.Context, ip, candidate string) LoginResult {
+	key := rateKey(ip)
+	if !m.reserve(key, limitFor(ip)) {
+		return LoginRateLimited
+	}
+	wait := time.NewTimer(verifyQueueWait)
+	defer wait.Stop()
+	select {
+	case m.verifySem <- struct{}{}:
+	case <-ctx.Done():
+		m.refund(key)
+		return LoginBusy
+	case <-wait.C:
+		m.refund(key)
+		return LoginBusy
+	}
+	ok := m.VerifyPassword(candidate)
+	<-m.verifySem
+	if ok {
+		m.refund(key)
+		return LoginOK
+	}
+	hold := time.NewTimer(m.recordFailure())
+	defer hold.Stop()
+	select {
+	case <-hold.C:
+	case <-ctx.Done():
+	}
+	return LoginBadPassword
 }
 
 // StartSession mints a session and sets its cookie. Returns the CSRF token.

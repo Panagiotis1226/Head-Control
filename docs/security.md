@@ -11,17 +11,30 @@
 
 ## Login hardening
 
-Rate limiting (5 attempts/min per IP, 20/min global), uniform 401 responses with a constant delay,
-bcrypt verification, sessions revocable by restart or logout. CSRF: per-session token required in
-`X-CSRF-Token` on every mutation, on top of `SameSite=Lax`.
+Rate limiting: 5 login attempts per minute per client address (per /64 for IPv6; 20 for a
+loopback/private address, which is usually many people behind one NAT or proxy). An attempt is
+counted before the password is checked, so parallel requests cannot outrun the limit, and a
+successful login does not use up the allowance. There is no limit shared by all clients — it
+would let anyone lock the administrator out; instead, a burst of failures from anywhere makes
+each further failure slower (up to 3s), and at most four password checks run at a time.
+Uniform 401 responses, bcrypt verification, sessions revocable by logout. CSRF: per-session token
+required in `X-CSRF-Token` on every mutation, on top of `SameSite=Lax`.
+
+The client address is the TCP peer. `X-Forwarded-For` is honoured only from the addresses listed
+in `TRUSTED_PROXIES` (your reverse proxy); from anyone else it is ignored, because any client can
+send that header.
 
 ## Browser hardening
 
 Strict CSP (`default-src 'self'`; no external scripts, fonts or connections), `nosniff`,
 `frame-ancestors 'none'`, no referrer leakage. All assets are served from the binary itself.
+With `COOKIE_SECURE=true` (the default) responses carry `Strict-Transport-Security`; with
+`COOKIE_SECURE=false` (plain HTTP, e.g. reachable only over a tailnet) it is not sent.
 
 ## Container hardening
 
+Built with a supported Go release; CI fails when the toolchain, a Go module or a shipped frontend
+package has a known vulnerability (`govulncheck`, `pnpm audit`).
 Distroless static image (no shell, no package manager), runs as `nonroot` (uid 65532), works with
 `read_only: true` (all writes go to `/data` or explicitly mounted files, using same-directory temp
 files + atomic rename). No capabilities needed.

@@ -2,22 +2,37 @@ package server
 
 import (
 	"net/http"
+
+	"github.com/panagiotis1226/head-control/internal/auth"
 )
 
+// maxLoginBody caps the login request body: a password, not a document.
+const maxLoginBody = 4 << 10
+
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
-	ip := clientIP(r)
-	if !s.auth.AllowAttempt(ip) {
-		writeErr(w, http.StatusTooManyRequests, "rate_limited", "too many login attempts — wait a minute and try again")
+	const tooMany = "too many login attempts — wait a minute and try again"
+	ip := s.clientIP(r)
+	// Cheap early exit; the authoritative, atomic check is inside auth.Login.
+	if s.auth.Blocked(ip) {
+		writeErr(w, http.StatusTooManyRequests, "rate_limited", tooMany)
 		return
 	}
+	// The body is read BEFORE the attempt is reserved, so a client cannot
+	// pass the limiter first and deliver its guess later.
 	var req struct {
 		Password string `json:"password"`
 	}
-	if !decodeBody(w, r, &req) {
+	if !decodeBodyLimit(w, r, &req, maxLoginBody) {
 		return
 	}
-	if !s.auth.VerifyPassword(req.Password) {
-		s.auth.RecordFailure(ip)
+	switch s.auth.Login(r.Context(), ip, req.Password) {
+	case auth.LoginRateLimited:
+		writeErr(w, http.StatusTooManyRequests, "rate_limited", tooMany)
+		return
+	case auth.LoginBusy:
+		writeErr(w, http.StatusServiceUnavailable, "busy", "too many logins in progress — try again in a moment")
+		return
+	case auth.LoginBadPassword:
 		s.log.Info("failed login attempt", "ip", ip)
 		writeErr(w, http.StatusUnauthorized, "bad_credentials", "incorrect password")
 		return

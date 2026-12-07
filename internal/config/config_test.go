@@ -28,3 +28,25 @@ func TestValidateBcryptHash(t *testing.T) {
 		t.Fatal("garbage accepted as hash")
 	}
 }
+
+func TestParseTrustedProxies(t *testing.T) {
+	got, err := parseTrustedProxies(" 127.0.0.1, 172.18.0.5/16 ,fd00::/8,, ::ffff:10.0.0.1 ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"127.0.0.1/32", "172.18.0.0/16", "fd00::/8", "10.0.0.1/32"}
+	if len(got) != len(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i].String() != want[i] {
+			t.Errorf("entry %d = %s, want %s", i, got[i], want[i])
+		}
+	}
+	if got, err := parseTrustedProxies(""); err != nil || len(got) != 0 {
+		t.Errorf("empty value: got %v, %v", got, err)
+	}
+	if _, err := parseTrustedProxies("127.0.0.1, proxy.local"); err == nil {
+		t.Error("a hostname must be rejected")
+	}
+}
