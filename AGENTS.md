@@ -12,6 +12,10 @@ request opened against it, on any branch.
   that spreads that ownership onto a tool. This includes session links and
   "generated with" lines.
 
+  This rule is about AI assistants and LLM-based coding tools. Automation that
+  commits under its own account, such as Dependabot, is fine as it is: its
+  author name and sign-off lines stay.
+
 - **Keep the PR description short.** Under 1000 words, and usually far less —
   a few paragraphs. Reviewers read the diff; the description exists to explain
   what the diff cannot say for itself. This is well below what an agent will
@@ -23,6 +27,10 @@ request opened against it, on any branch.
   version heading to `CHANGELOG.md` publishes that version (see
   `.github/workflows/release.yaml`). Never push to `main` directly.
 - Every push to `dev` builds `ghcr.io/panagiotis1226/head-control:dev`.
+- `dev` and `main` carry the same version unless `dev` is ahead. The version comes
+  from the newest heading in `CHANGELOG.md` on both branches: the `:dev` image
+  reports `x.y.z` when `dev` has exactly the released content and `x.y.z-dev` when
+  it holds unreleased work. After a release, bring `dev` level with `main` again.
 - GitHub Actions are pinned to a full commit with the release as a comment:
   `uses: owner/action@<40-character commit> # vX.Y.Z`. Keep that form when adding or
   updating an action; never use a bare tag such as `@v4`. Dependabot updates the pins.

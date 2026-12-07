@@ -212,7 +212,9 @@ packages (`govulncheck`, `pnpm audit --prod`) on every pull request and once a w
 
 ### Releases
 
-Every push to `dev` publishes `ghcr.io/panagiotis1226/head-control:dev`. To release, add a version
+Every push to `dev` publishes `ghcr.io/panagiotis1226/head-control:dev`. Its version follows the
+newest heading in `CHANGELOG.md`, like a release: `0.2.0-dev` while `dev` holds unreleased work,
+and plain `0.2.0` once `dev` and the release have the same content. To release, add a version
 section to `CHANGELOG.md` (e.g. `## [0.2.1] — 2027-01-15`) and merge to `main`: the Release
 workflow notices the new version, runs the tests, publishes the image (`0.2.1`, `0.2`, `latest`,
 `hs-v0.29`), and creates the `v0.2.1` tag and GitHub Release from that changelog section. Merges

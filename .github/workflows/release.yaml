@@ -107,6 +107,20 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - id: devsync
+        # Keep :dev and the release on the same version: when the dev branch
+        # holds exactly the content being released, the release image is also
+        # published as :dev. When dev is ahead (features under test), :dev is
+        # left alone.
+        run: |
+          set -euo pipefail
+          same=false
+          if git fetch --quiet --depth=1 origin dev 2>/dev/null &&
+            [ "$(git rev-parse 'FETCH_HEAD^{tree}')" = "$(git rev-parse 'HEAD^{tree}')" ]; then
+            same=true
+          fi
+          echo "dev has the released content: $same"
+          echo "same=$same" >> "$GITHUB_OUTPUT"
       - id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
@@ -119,6 +133,7 @@ jobs:
             type=raw,value=latest,enable=${{ env.PRERELEASE == 'false' }}
             # Compat alias: this release line targets headscale 0.29.x.
             type=raw,value=hs-v0.29,enable=${{ env.PRERELEASE == 'false' }}
+            type=raw,value=dev,enable=${{ env.PRERELEASE == 'false' && steps.devsync.outputs.same == 'true' }}
       - id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:

@@ -87,6 +87,9 @@ All notable changes to Head-Control are documented here. The format follows
   no longer says they do.
 - Settings shows a notice when logins arrive through a reverse proxy that is not listed in
   `TRUSTED_PROXIES`, with the value to set.
+- The `:dev` image takes its version from the changelog like a release does: `0.2.0-dev` while
+  `dev` holds unreleased work, and `0.2.0` once it has the same content as the release (a release
+  then also publishes itself as `:dev`). Before, it trailed behind as `<last release>-dev`.
 - Dependabot opens a monthly pull request per ecosystem (Go modules, frontend packages, GitHub
   Actions, Docker base images) against `dev`.
 - Releases publish themselves: merging a new `CHANGELOG.md` version to `main` builds the image,
