@@ -6,6 +6,81 @@ All notable changes to Head-Control are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0-alpha.2] — 2026-12-22
+
+Second pre-release for **headscale 0.30**: what headscale 0.30 added and alpha.1 did not have yet.
+Built and tested against headscale v0.30.0-beta.1; published as
+`ghcr.io/panagiotis1226/head-control:0.3.0-alpha.2` and under `hs-v0.30`.
+
+### Upgrade notes
+- **If Head-Control shares headscale's domain under `/admin`, move it.** Headscale 0.30 serves a
+  page of its own at `/admin`: it sends a device that waits for approval there. Set
+  `BASE_PATH=/head-control` and change the path in the reverse proxy to match (the full-stack
+  example now does). Head-Control logs a warning at start while `BASE_PATH` is `/admin`. On a
+  domain or port of its own nothing changes.
+- Head-Control now also reads from headscale's `/api/v2` (see below). If something between
+  Head-Control and headscale lets only some paths through, let `/api/v2/` through as well;
+  without it everything works except the extra machine and user details.
+- Nothing else to do: no new settings, no database migration.
+
+### Added
+- **OAuth clients** (Keys → OAuth clients): create with scopes chosen per area (no / read / read
+  and write) and tags, list, revoke. The secret is shown once, with the command that gets a token
+  and the `tskey-client-…?baseURL=…` command that joins a node with it. What headscale would
+  refuse (write scopes without tags) is held back in the form.
+- **Update client** on a machine headscale reports an update for. A refusal is shown with
+  headscale's reason (not connected, updates from the server not allowed, the client refused, no
+  answer). While an update runs the machine shows "updating…".
+- **Clients too old for headscale 0.30** (older than Tailscale 1.86) get a badge and a filter.
+- **Bulk actions** on selected machines: approve, update client, expire. One request per machine,
+  paced below headscale's rate limit, with a result per machine. Delete stays a single action.
+- **Machine details from headscale's `/api/v2`**: Tailscale SSH on or off (badge and filter),
+  "shields up", the distribution, the endpoints peers can reach the machine at, its delay to the
+  relay regions, what its network supports, and a warning for a NAT that makes direct connections
+  unlikely.
+- **Tags overview** (Machines → Tags): every tag a machine has or the policy defines, the machines
+  per tag, and tags on machines that the policy no longer defines.
+- **Users**: last seen or connected now; a click on a user opens its machines, auth keys and API
+  keys; the machine count opens the Machines page filtered to that user.
+- **API keys can record an owner.** The form says what that means: no limit on the key, and
+  headscale deletes the key with the user.
+- **"Use before 0.32" mark on keys.** Keys made by a headscale before 0.30 stop working in 0.32
+  unless used once in between, and headscale does not say which keys are old. Head-Control
+  remembers when it first reached headscale 0.30 and marks every working key made before that and
+  not used since. A key made on 0.30 can carry the mark without needing it.
+- **Settings → Headscale**: the configuration headscale runs with, read-only — a summary (policy
+  mode, device approval, MagicDNS, OIDC, rate limit, TLS, trusted proxies), every key with
+  headscale's own documentation, and a search. Headscale replaces secrets before it answers.
+- **ACLs Beta — DERP map**: regions the policy adds (with their DERP servers), configured regions
+  it removes, and "use only these". Saving changes one region at a time, so comments on the others
+  survive.
+- **ACLs Beta — grant capabilities**: buttons that fill in Taildrive, peer relay, setec secrets
+  and TailSQL; TailSQL says what it still needs. A hint under Tag owners when headscale runs
+  TailSQL without `tag:tailsql`.
+
+### Changed
+- **ACLs Beta holds back what headscale 0.30 refuses** in tests and SSH tests (a test from `*`, an
+  autogroup or an address range; port ranges and lists; SSH tests to `autogroup:member`), in grant
+  capabilities (unknown names under `tailscale.com/`, values that are no list, an empty `app`
+  without ports) and in DERP regions, and warns about a test destination tag no machine has.
+- Which API is used for what is now written down (docs/compatibility.md): `/api/headscale/v0` for
+  everything it can do, `/api/v2` only for reads of what v0 does not report, `/api/v1` for the one
+  call headscale has nowhere else (assigning missing addresses).
+- The full-stack example serves the UI at `/head-control` instead of `/admin`.
+- New screenshots in the README.
+
+### Fixed
+- In two dialogs a click on a label's text could press the first button inside the label.
+
+### Tested
+- CI runs every client call, and every policy rule the forms rely on, against a real headscale
+  v0.30.0-beta.1 (dry runs for the rules, so nothing is stored).
+- With a real Tailscale client (1.106) against headscale v0.30.0-alpha.1: joining with an auth
+  key, joining with an OAuth client secret in the form the UI shows, device approval (wait,
+  approve in the UI, client connects), and the refusal of a client update.
+- Not tested with a real client: a client update that goes through, SSH check requests, OIDC
+  users.
+
 ## [0.3.0-alpha.1] — 2026-12-22
 
 First pre-release for **headscale 0.30**, built and tested against headscale v0.30.0-beta.1. It is
