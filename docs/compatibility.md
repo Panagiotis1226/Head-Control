@@ -2,7 +2,7 @@
 
 | Head-Control | Headscale | Status |
 |---|---|---|
-| 0.x (`hs-v0.29` image tag) | v0.29.0 – v0.29.8 | ✅ supported; tested against v0.29.8 |
+| 0.x (`hs-v0.29` image tag) | v0.29.0 – v0.29.9 | ✅ supported; tested against v0.29.9 |
 | — | ≤ v0.28 | ❌ unsupported — different node/tag/pre-auth-key APIs (0.26 removed the routes API; 0.28 removed move-node and reshaped tags/keys) |
 | a later release | v0.30+ | planned — 0.30 removes gRPC, switches errors to RFC 7807 and the spec to OpenAPI 3.1 |
 
@@ -13,9 +13,9 @@ operations may still work partially, but no guarantees.
 
 Headscale's API has changed incompatibly in most minor releases, which is why most third-party UIs
 broke at 0.26 and again at 0.28. Head-Control pins the exact v0.29.3 OpenAPI contract in
-`testdata/headscale-v0.29.3.swagger.json` (the spec is byte-identical through v0.29.8); a contract
+`testdata/headscale-v0.29.3.swagger.json` (the spec is byte-identical through v0.29.9); a contract
 test fails the build if the client and spec drift, and CI exercises the image against a real
-headscale v0.29.8 container.
+headscale v0.29.9 container.
 
 In file mode (`policy.mode: file`) headscale's API returns the policy file as it is on disk, not
 the policy it has loaded, so no client can tell whether a changed file has been reloaded.

@@ -1,4 +1,4 @@
-# Full-stack example: headscale v0.29.8 + Head-Control + Caddy on ONE origin.
+# Full-stack example: headscale v0.29.9 + Head-Control + Caddy on ONE origin.
 # Caddy serves headscale at / and the UI at /admin — same-origin, zero CORS,
 # automatic HTTPS. Replace example.com and the email below.
 #
@@ -7,7 +7,7 @@
 
 services:
   headscale:
-    image: headscale/headscale:v0.29.8
+    image: headscale/headscale:v0.29.9
     restart: unless-stopped
     command: serve
     volumes:

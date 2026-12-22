@@ -192,7 +192,7 @@ function ServerTab() {
         <Row label="Head-Control version">{m.version}</Row>
         <Row label="Base path">{m.basePath || "/"}</Row>
         <p className="mt-2 text-xs text-slate-400">
-          Targets headscale v0.29.x (tested against v0.29.8). Headscale 0.30 changes the API (gRPC
+          Targets headscale v0.29.x (tested against v0.29.9). Headscale 0.30 changes the API (gRPC
           removal, new error format) and will need the next Head-Control release.
         </p>
       </Card>
