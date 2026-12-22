@@ -151,11 +151,15 @@ export function Layout({ children }: { children: ReactNode }) {
                   !hs ? "bg-slate-300" : healthy ? "bg-emerald-500" : "bg-red-500",
                 )}
               />
-              {!hs ? "checking…" : healthy ? "connected" : "degraded"}
+              <span className={cn(healthy && "hidden sm:inline")}>
+                {!hs ? "checking…" : healthy ? "connected" : "degraded"}
+              </span>
             </span>
             {hs?.version && (
-              <Badge tone={hs.supported ? "gray" : "yellow"} title={hs.supportNote}>
-                headscale v{hs.version}
+              <Badge tone={hs.supported ? "gray" : "yellow"} title={hs.supportNote || `headscale v${hs.version}`}>
+                {/* Pre-release versions are long: on a phone the word gives way. */}
+                <span className="hidden sm:inline">headscale&nbsp;</span>
+                <span className="whitespace-nowrap">v{hs.version}</span>
               </Badge>
             )}
             <button
@@ -167,7 +171,7 @@ export function Layout({ children }: { children: ReactNode }) {
             </button>
             <button
               onClick={logout}
-              className="rounded-md px-2 py-1 text-sm text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"
+              className="whitespace-nowrap rounded-md px-2 py-1 text-sm text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"
             >
               Log out
             </button>
