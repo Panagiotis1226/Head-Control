@@ -6,6 +6,12 @@ All notable changes to Head-Control are documented here. The format follows
 
 ## [Unreleased]
 
+### Security
+- `go.mod` requires Go 1.27.5, which fixes vulnerabilities in Go's `net/http`, `encoding/json`
+  and `mime` packages, so a build cannot fall back to an older toolchain. The published
+  0.3.0-alpha.2 and -alpha.3 images were already built with 1.27.5. (0.2.2 does the same for the
+  headscale 0.29 line.)
+
 ## [0.3.0-alpha.3] — 2026-12-22
 
 Third pre-release for **headscale 0.30**: three places where Head-Control did not yet follow
