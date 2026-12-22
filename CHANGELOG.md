@@ -6,6 +6,99 @@ All notable changes to Head-Control are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0-alpha.1] — 2026-12-22
+
+First pre-release for **headscale 0.30**, built and tested against headscale v0.30.0-beta.1. It is
+published from the `headscale-0.30` branch as `ghcr.io/panagiotis1226/head-control:0.3.0-alpha.1`
+and under the moving tag `hs-v0.30`; `latest` stays on 0.2.x for headscale 0.29. Headscale 0.30 is
+itself a pre-release and says its new API may still change, so expect further pre-releases here.
+
+### Upgrade notes
+- **This version needs headscale 0.30.** It uses the API that release introduced
+  (`/api/headscale/v0`) and does not work with headscale 0.29; against an older server the UI names
+  the version it found and says so. Upgrade headscale first — run `headscale check all <config>`
+  with the new binary, it refuses settings 0.29 still accepted — then switch the image tag to
+  `hs-v0.30`. To go back, switch the tag back to `latest` together with headscale.
+- **Remove what is no longer used:** `POLICY_MODE`, `HEADSCALE_CONFIG_PATH`, `DOCKER_SOCK`,
+  `DOCKER_CONTAINER_LABEL`, `DOCKER_CONTAINER_NAME`, the `config.yaml` mount, the Docker socket
+  mount and the docker-socket-proxy service. Head-Control still starts with them set and logs a
+  warning for each. Headscale now reports its policy mode and configuration, and reloads its
+  policy, through its API.
+- **File mode (`policy.mode: file`):** mount the directory that holds the policy file, not the
+  single file, and keep `POLICY_FILE_PATH`. A save replaces the file, which a single-file bind
+  mount does not follow; the UI tells you when headscale still serves another policy.
+- **`EXTRA_RECORDS_PATH` must end in `.json`, `.hujson`, `.yaml` or `.yml`.** Headscale 0.30 takes
+  the format from the extension and does not read other files; Head-Control will not write one.
+- Head-Control's own data (`/data`: sessions, audit log, policy history, key notes) carries over
+  unchanged. No database migration.
+- Create API keys with `headscale api keys create` (was `headscale apikeys create`).
+
+### Changed
+- The headscale client is rewritten for API v0: paged lists, headscale's error codes and texts,
+  and its conflict detection. One call (backfilling node addresses) has no v0 form and still uses
+  the legacy `/api/v1`, which headscale plans to remove in 0.33.
+- **Machines** show name and hostname as headscale 0.30 means them, the owner as a user or tags,
+  and — new — the client's OS and version, an "update available" badge, and problems headscale
+  reports for a node. Every write (rename, tags, routes, expiry, delete) carries the revision of
+  the machine as it was shown: if it changed in the meantime, nothing is written and the page says
+  so. This replaces Head-Control's own check, which only covered routes.
+- **Tags:** a tagged machine needs at least one tag, and headscale only accepts tags the policy
+  defines in `tagOwners`; the UI names the tags it refused. Key expiry now applies to tagged
+  machines too.
+- **Users** can be edited (name, display name, email), not just renamed. Deleting a user first
+  asks headscale what would be removed — auth keys, API keys and, if you choose so, machines — and
+  then removes exactly that, or nothing if something changed in between.
+- **Auth keys** (0.29: pre-auth keys) need an expiry, can belong to tags instead of a user, and
+  carry a description stored in headscale. Keys are revoked instead of expired or deleted: a
+  revoked key stops working at once and stays listed with its state until headscale removes it.
+  The notes Head-Control keeps per key are still there.
+- **API keys** are revoked by ID. The key Head-Control itself uses is recognised by the ID
+  headscale reports for it, so the lock-out guard no longer depends on the key's prefix.
+- **Registrations:** the code is looked up before it is answered. The page shows which machine
+  waits and offers what fits: a registration is registered to a user, an SSH check is approved.
+  Headscale 0.30 refuses the wrong one, and the "legacy endpoint" switch is gone.
+- **Policy, both editors:** the mode comes from headscale. In file mode a save is checked by
+  headscale first, written, and reloaded through headscale, which answers whether the policy is in
+  force; "reload pending" now means the file on disk differs from the policy in force.
+- **ACLs Beta and the editor hints** follow what headscale 0.30 accepts: tags, `autogroup:member`
+  and `autogroup:tagged` as tag owners; one port or range per grant `ip` entry; no
+  `autogroup:member` as an SSH destination; no tags as the source of an SSH `check` rule.
+- **DNS:** the settings are read from headscale itself; nothing has to be mounted to see them.
+  Extra records are read and written in the format of the file's extension (YAML, or JSON with
+  comments), and an empty list is written as `[]`.
+- The audit log's "CLI equivalent" lines use headscale 0.30's command names.
+- Backfilling node addresses has no dry run in headscale 0.30; it is applied after a confirmation.
+
+### Added
+- **Device approval.** When headscale runs with `node.device_approval`, machines that wait are
+  marked, can be filtered and approved, an approval can be taken back, the dashboard counts them,
+  and auth keys can be created "preapproved".
+- **Policy problems on their line.** A policy headscale refuses is shown with each problem's line
+  and column, marked in the editor and clickable; failed `tests` and `sshTests` say what was
+  expected and what happened.
+- **Headscale's health warnings** (for example a policy file it refused) appear in the banner and
+  in Settings, next to whether device approval is on and when Head-Control's API key expires.
+- **Reload policy** button: asks headscale to read its policy again and reports the result.
+- Headscale's rate limit is reported as such, with the time to wait, instead of a generic error.
+
+### Removed
+- The Docker socket integration. Reloading the policy no longer needs it.
+- `POLICY_MODE`, `HEADSCALE_CONFIG_PATH` and the `DOCKER_*` settings (see the upgrade notes).
+
+### Not in this pre-release yet
+- OAuth clients, remote client update and the tags overview — new in headscale 0.30 and planned
+  for the next pre-release. Until then: `headscale api oauth-clients`, `headscale nodes update-client`.
+
+### How it was tested
+- One scenario of every call Head-Control makes runs against an in-memory fake in the unit tests
+  and against a real `headscale/headscale:v0.30.0-beta.1` container in CI, so the fake cannot drift
+  from the real server.
+- Contract tests check every request and every type against headscale's published API document.
+- The UI was driven through its main flows in a browser against real headscale 0.30 servers in
+  database mode and in file mode with device approval.
+- Not covered: OIDC users, SSH check requests from a real client, and devices joining with a real
+  Tailscale client (the test servers used made-up nodes). Reports from real tailnets are welcome.
+
 ## [0.2.1] — 2026-12-07
 
 ### Fixed
