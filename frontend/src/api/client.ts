@@ -108,3 +108,9 @@ export const post = <T>(path: string, body?: unknown) => api<T>("POST", path, bo
 export const put = <T>(path: string, body?: unknown) => api<T>("PUT", path, body);
 export const patch = <T>(path: string, body?: unknown) => api<T>("PATCH", path, body);
 export const del = <T>(path: string) => api<T>("DELETE", path);
+
+/**
+ * An id as one URL path segment. Ids come from headscale; encoded, one can
+ * never name another path or carry a query string.
+ */
+export const seg = (id: string | number | undefined) => encodeURIComponent(String(id ?? ""));

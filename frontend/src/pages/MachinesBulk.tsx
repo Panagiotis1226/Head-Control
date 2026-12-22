@@ -5,7 +5,7 @@
 
 import { useQueryClient } from "@tanstack/react-query";
 import { useRef, useState } from "react";
-import { ApiError, conflictNode, post } from "../api/client";
+import { ApiError, conflictNode, post, seg } from "../api/client";
 import type { Node } from "../api/types";
 import { errorText } from "../components/common";
 import { Button, Modal } from "../components/ui";
@@ -36,7 +36,7 @@ export const BULK_ACTIONS: Record<BulkAction, ActionSpec> = {
     explain: "Each device may use the tailnet from then on.",
     confirm: "Approve",
     skip: (n) => (n.approved ? "already approved" : undefined),
-    run: (n) => post(`/api/hs/nodes/${n.id}/approval`, { approved: true, revision: n.revision }),
+    run: (n) => post(`/api/hs/nodes/${seg(n.id)}/approval`, { approved: true, revision: n.revision }),
     cli: (n) => `headscale nodes approve ${n.id}`,
   },
   "update-client": {
@@ -47,7 +47,7 @@ export const BULK_ACTIONS: Record<BulkAction, ActionSpec> = {
     confirm: "Start updates",
     skip: (n) =>
       !n.updateAvailable ? "no update available" : !n.connectedToControl ? "not connected" : undefined,
-    run: (n) => post(`/api/hs/nodes/${n.id}/update-client`),
+    run: (n) => post(`/api/hs/nodes/${seg(n.id)}/update-client`),
     cli: (n) => `headscale nodes update-client ${n.id}`,
   },
   expire: {
@@ -58,7 +58,7 @@ export const BULK_ACTIONS: Record<BulkAction, ActionSpec> = {
     confirm: "Expire",
     danger: true,
     skip: (n) => (n.expired ? "already expired" : undefined),
-    run: (n) => post(`/api/hs/nodes/${n.id}/expire`, { mode: "now", revision: n.revision }),
+    run: (n) => post(`/api/hs/nodes/${seg(n.id)}/expire`, { mode: "now", revision: n.revision }),
     cli: (n) => `headscale nodes expire ${n.id}`,
   },
 };

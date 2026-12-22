@@ -62,6 +62,18 @@ export function UsersPage() {
   // The user whose drawer is open, by ID so the drawer follows fresh data.
   const [detailId, setDetailId] = useState<string | null>(null);
   const detail = (users ?? []).find((u) => u.id === detailId);
+  // Profile pictures come from addresses the identity provider passes on, so
+  // they load only when asked for, per browser.
+  const [pictures, setPictures] = useState(readShowPictures);
+  const anyPicture = (users ?? []).some((u) => !!u.profilePicUrl);
+  const togglePictures = (on: boolean) => {
+    setPictures(on);
+    try {
+      localStorage.setItem(PICTURES_KEY, on ? "1" : "0");
+    } catch {
+      // Without storage the choice lasts until the page is left.
+    }
+  };
 
   return (
     <>
@@ -110,6 +122,7 @@ export function UsersPage() {
             <UserRow
               key={u.id}
               user={u}
+              pictures={pictures}
               activity={activity.get(u.id)}
               onOpen={() => setDetailId(u.id)}
               onMachines={() => navigate(`/machines?user=${encodeURIComponent(userLabel(u))}`)}
@@ -117,6 +130,20 @@ export function UsersPage() {
             />
           ))}
         </Table>
+      )}
+
+      {anyPicture && (
+        <div className="mt-3 text-xs text-slate-500 dark:text-slate-400">
+          <Checkbox
+            label="Show profile pictures"
+            checked={pictures}
+            onChange={(e) => togglePictures(e.target.checked)}
+          />
+          <p className="mt-1 ml-6">
+            A picture is loaded from the address the user's identity provider gives. Whoever runs that
+            address sees your IP address and when you open this page. Off, initials are shown.
+          </p>
+        </div>
       )}
 
       <div className="mt-6">
@@ -144,7 +171,17 @@ export function UsersPage() {
 
 // ---- row + avatar ----
 
-function Avatar({ user }: { user: User }) {
+const PICTURES_KEY = "hc-user-pictures";
+
+function readShowPictures(): boolean {
+  try {
+    return localStorage.getItem(PICTURES_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function Avatar({ user, pictures }: { user: User; pictures: boolean }) {
   const [broken, setBroken] = useState(false);
   const label = userLabel(user);
   const initials =
@@ -154,11 +191,12 @@ function Avatar({ user }: { user: User }) {
       .slice(0, 2)
       .map((part) => part.charAt(0).toUpperCase())
       .join("") || "?";
-  if (user.profilePicUrl && !broken) {
+  if (pictures && user.profilePicUrl && !broken) {
     return (
       <img
         src={user.profilePicUrl}
         alt=""
+        referrerPolicy="no-referrer"
         onError={() => setBroken(true)}
         className="h-8 w-8 shrink-0 rounded-full border border-slate-200 object-cover dark:border-slate-700"
       />
@@ -173,12 +211,14 @@ function Avatar({ user }: { user: User }) {
 
 function UserRow({
   user: u,
+  pictures,
   activity,
   onOpen,
   onMachines,
   onAction,
 }: {
   user: User;
+  pictures: boolean;
   activity?: UserActivity;
   onOpen: () => void;
   onMachines: () => void;
@@ -188,7 +228,7 @@ function UserRow({
     <tr className="hover:bg-slate-50 dark:hover:bg-slate-800/50">
       <Td>
         <span className="flex items-center gap-2.5">
-          <Avatar user={u} />
+          <Avatar user={u} pictures={pictures} />
           <span>
             <span className="flex items-center gap-1.5">
               <button

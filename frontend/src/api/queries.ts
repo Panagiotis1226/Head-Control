@@ -8,7 +8,7 @@ import {
   useQueryClient,
   type UseMutationOptions,
 } from "@tanstack/react-query";
-import { del, get, patch, post, put } from "./client";
+import { del, get, patch, post, put, seg } from "./client";
 import type {
   ApiKey,
   AuditEntry,
@@ -67,7 +67,7 @@ export const useNodes = () =>
 export const useNode = (id: string | undefined) =>
   useQuery({
     queryKey: ["node", id],
-    queryFn: async () => (await get<{ node: Node }>(`/api/hs/nodes/${id}`)).node,
+    queryFn: async () => (await get<{ node: Node }>(`/api/hs/nodes/${seg(id)}`)).node,
     enabled: !!id,
   });
 
@@ -118,7 +118,7 @@ export const useDevices = () =>
 export const useNodeDetails = (id: string | undefined) =>
   useQuery({
     queryKey: ["node-details", id],
-    queryFn: () => get<NodeDetails>(`/api/hs/nodes/${id}/details`),
+    queryFn: () => get<NodeDetails>(`/api/hs/nodes/${seg(id)}/details`),
     enabled: !!id,
     retry: false,
     refetchInterval: (q) => (q.state.data?.updateStatus === "updating" ? 5_000 : 30_000),
@@ -176,7 +176,7 @@ export const usePolicyVersions = () =>
   });
 
 export const getPolicyVersion = async (id: number) =>
-  (await get<{ version: PolicyVersion }>(`/api/policy/versions/${id}`)).version;
+  (await get<{ version: PolicyVersion }>(`/api/policy/versions/${seg(id)}`)).version;
 
 /** Structured view for the ACLs Beta editor. */
 export const usePolicyModel = () =>
@@ -251,13 +251,13 @@ export const useUpdateUser = () =>
     [["users"], ["nodes"], ["authkeys"]],
     (v: { id: string; name?: string; displayName?: string; email?: string }) => {
       const { id, ...fields } = v;
-      return patch<{ user: User }>(`/api/hs/users/${id}`, fields);
+      return patch<{ user: User }>(`/api/hs/users/${seg(id)}`, fields);
     },
   );
 
 /** What deleting the user would remove; nothing is removed. */
 export const previewDeleteUser = async (id: string, withNodes: boolean) =>
-  (await del<{ deleted: DeletedUser }>(`/api/hs/users/${id}?dryRun=true${withNodes ? "&withNodes=true" : ""}`))
+  (await del<{ deleted: DeletedUser }>(`/api/hs/users/${seg(id)}?dryRun=true${withNodes ? "&withNodes=true" : ""}`))
     .deleted;
 
 /**
@@ -272,7 +272,7 @@ export const useDeleteUser = () =>
       if (v.withNodes) q.set("withNodes", "true");
       if (v.expect) q.set("expect", v.expect);
       const qs = q.toString();
-      return del<{ deleted: DeletedUser }>(`/api/hs/users/${v.id}${qs ? "?" + qs : ""}`);
+      return del<{ deleted: DeletedUser }>(`/api/hs/users/${seg(v.id)}${qs ? "?" + qs : ""}`);
     },
   );
 
@@ -280,25 +280,25 @@ export const useDeleteUser = () =>
 // node that changed since answers 409 with the fresh node (see conflictNode).
 export const useRenameNode = () =>
   useInvalidating([["nodes"]], (v: { id: string; newName: string; revision?: string }) =>
-    post<{ node: Node }>(`/api/hs/nodes/${v.id}/rename`, { newName: v.newName, revision: v.revision }),
+    post<{ node: Node }>(`/api/hs/nodes/${seg(v.id)}/rename`, { newName: v.newName, revision: v.revision }),
   );
 
 export const useSetTags = () =>
   useInvalidating([["nodes"]], (v: { id: string; tags: string[]; revision?: string }) =>
-    post<{ node: Node }>(`/api/hs/nodes/${v.id}/tags`, { tags: v.tags, revision: v.revision }),
+    post<{ node: Node }>(`/api/hs/nodes/${seg(v.id)}/tags`, { tags: v.tags, revision: v.revision }),
   );
 
 export const useExpireNode = () =>
   useInvalidating(
     [["nodes"], ["overview"]],
     (v: { id: string; mode: "now" | "at" | "never"; expiry?: string; revision?: string }) =>
-      post<{ node: Node }>(`/api/hs/nodes/${v.id}/expire`, { mode: v.mode, expiry: v.expiry, revision: v.revision }),
+      post<{ node: Node }>(`/api/hs/nodes/${seg(v.id)}/expire`, { mode: v.mode, expiry: v.expiry, revision: v.revision }),
   );
 
 export const useDeleteNode = () =>
   useInvalidating([["nodes"], ["users"], ["overview"]], (v: { id: string; revision?: string }) =>
     del<{ ok: boolean }>(
-      `/api/hs/nodes/${v.id}${v.revision ? "?revision=" + encodeURIComponent(v.revision) : ""}`,
+      `/api/hs/nodes/${seg(v.id)}${v.revision ? "?revision=" + encodeURIComponent(v.revision) : ""}`,
     ),
   );
 
@@ -306,7 +306,7 @@ export const useSetRoutes = () =>
   useInvalidating(
     [["nodes"], ["overview"]],
     (v: { id: string; approve: string[]; revoke: string[]; revision?: string }) =>
-      post<{ node: Node }>(`/api/hs/nodes/${v.id}/routes`, {
+      post<{ node: Node }>(`/api/hs/nodes/${seg(v.id)}/routes`, {
         approve: v.approve,
         revoke: v.revoke,
         revision: v.revision,
@@ -316,12 +316,12 @@ export const useSetRoutes = () =>
 /** Device approval: let a waiting device in, or take its approval back. */
 export const useSetApproval = () =>
   useInvalidating([["nodes"], ["overview"]], (v: { id: string; approved: boolean; revision?: string }) =>
-    post<{ node: Node }>(`/api/hs/nodes/${v.id}/approval`, { approved: v.approved, revision: v.revision }),
+    post<{ node: Node }>(`/api/hs/nodes/${seg(v.id)}/approval`, { approved: v.approved, revision: v.revision }),
   );
 
 /** Asks the machine to update its Tailscale client; answers once it started. */
 export const useUpdateClient = () =>
-  useInvalidating([["nodes"], ["node-details"]], (v: { id: string }) => post<{ node: Node }>(`/api/hs/nodes/${v.id}/update-client`));
+  useInvalidating([["nodes"], ["node-details"]], (v: { id: string }) => post<{ node: Node }>(`/api/hs/nodes/${seg(v.id)}/update-client`));
 
 export const useBackfillIps = () =>
   useInvalidating([["nodes"]], () =>
@@ -368,12 +368,12 @@ export const useCreateAuthKey = () =>
 /** Stops the key from working at once; the record stays, marked revoked. */
 export const useRevokeAuthKey = () =>
   useInvalidating([["authkeys"], ["overview"]], (v: { id: string }) =>
-    del<{ ok: boolean }>(`/api/hs/authkeys/${v.id}`),
+    del<{ ok: boolean }>(`/api/hs/authkeys/${seg(v.id)}`),
   );
 
 export const useSetKeyLabel = () =>
   useInvalidating([["authkeys"]], (v: { id: string; label: string }) =>
-    put<{ ok: boolean }>(`/api/keylabels/${v.id}`, { label: v.label }),
+    put<{ ok: boolean }>(`/api/keylabels/${seg(v.id)}`, { label: v.label }),
   );
 
 // API keys
@@ -386,7 +386,7 @@ export const useCreateApiKey = () =>
 export const useRevokeApiKey = () =>
   useInvalidating([["apikeys"], ["overview"]], (v: { id: string; confirmSelfLockout?: boolean }) =>
     del<{ ok: boolean }>(
-      `/api/hs/apikeys/${encodeURIComponent(v.id)}${v.confirmSelfLockout ? "?confirmSelfLockout=true" : ""}`,
+      `/api/hs/apikeys/${seg(v.id)}${v.confirmSelfLockout ? "?confirmSelfLockout=true" : ""}`,
     ),
   );
 
@@ -399,7 +399,7 @@ export const useCreateOAuthClient = () =>
 /** Stops the client and every token it minted; keys and nodes made with it stay. */
 export const useRevokeOAuthClient = () =>
   useInvalidating([["oauthclients"]], (v: { id: string }) =>
-    del<{ ok: boolean }>(`/api/hs/oauthclients/${encodeURIComponent(v.id)}`),
+    del<{ ok: boolean }>(`/api/hs/oauthclients/${seg(v.id)}`),
   );
 
 // Policy
