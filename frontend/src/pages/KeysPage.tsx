@@ -1,7 +1,8 @@
-// Keys: auth keys (filters, notes, create/revoke) and API keys (create/revoke
-// with self-lockout guard, guided rotation checklist). Headscale 0.30 revokes
-// keys instead of deleting them: a revoked key stops working at once and its
-// record stays listed, marked revoked, until headscale removes it.
+// Keys: auth keys (filters, notes, create/revoke), API keys (create/revoke
+// with self-lockout guard, guided rotation checklist) and OAuth clients (in
+// OAuthClientsTab.tsx). Headscale 0.30 revokes keys instead of deleting them:
+// a revoked key stops working at once and its record stays listed, marked
+// revoked, until headscale removes it.
 
 import { useMemo, useState } from "react";
 import { ApiError } from "../api/client";
@@ -24,43 +25,26 @@ import {
   Code,
   ConfirmDialog,
   CopyButton,
+  RemovalNote,
   SecretModal,
+  StateBadge,
   errorText,
 } from "../components/common";
 import { Badge, Button, Card, Checkbox, EmptyState, Field, Input, Modal, RowMenu, Select, Table, Td, Th, useToast } from "../components/ui";
 import { DAY, absoluteTime, expiresWithin, ownerLabel, relativeTime, userLabel } from "../lib/format";
+import { OAuthClientsTab } from "./OAuthClientsTab";
+import { badTagIn, splitTags } from "./oauthScopes";
 
 /** headscale's limit for an auth key's description. */
 const MAX_DESCRIPTION = 50;
 
-const STATE_TONE: Record<string, "green" | "gray" | "red" | "yellow"> = {
-  valid: "green",
-  used: "gray",
-  expired: "yellow",
-  revoked: "red",
-};
-
-function StateBadge({ state }: { state: string }) {
-  return <Badge tone={STATE_TONE[state] ?? "gray"}>{state}</Badge>;
-}
-
-/** When a key that no longer works disappears from headscale's list. */
-function RemovalNote({ removal }: { removal: string | null }) {
-  if (!removal) return null;
-  return (
-    <span className="block text-[11px] text-slate-400" title={absoluteTime(removal)}>
-      removed {relativeTime(removal)}
-    </span>
-  );
-}
-
 export function KeysPage() {
-  const [tab, setTab] = useState<"auth" | "api">("auth");
+  const [tab, setTab] = useState<"auth" | "api" | "oauth">("auth");
   return (
     <>
       <PageHeader
         title="Keys"
-        subtitle="Auth keys register devices unattended; API keys grant access to the headscale API."
+        subtitle="Auth keys register devices unattended; API keys grant full access to the headscale API; OAuth clients grant limited access."
       />
 
       <div className="mb-4 flex max-w-md gap-1 rounded-md bg-slate-100 p-1 dark:bg-slate-800">
@@ -68,6 +52,7 @@ export function KeysPage() {
           [
             ["auth", "Auth keys"],
             ["api", "API keys"],
+            ["oauth", "OAuth clients"],
           ] as const
         ).map(([value, label]) => (
           <button
@@ -84,7 +69,13 @@ export function KeysPage() {
         ))}
       </div>
 
-      {tab === "auth" ? <AuthKeysTab /> : <ApiKeysTab />}
+      {tab === "auth" ? (
+        <AuthKeysTab />
+      ) : tab === "api" ? (
+        <ApiKeysTab onOpenOAuth={() => setTab("oauth")} />
+      ) : (
+        <OAuthClientsTab />
+      )}
     </>
   );
 }
@@ -438,11 +429,8 @@ function CreateAuthKeyModal({
     );
   }
 
-  const tagList = tags
-    .split(",")
-    .map((t) => t.trim())
-    .filter(Boolean);
-  const badTag = tagList.find((t) => !/^tag:[a-z0-9][a-z0-9-]*$/.test(t));
+  const tagList = splitTags(tags);
+  const badTag = badTagIn(tagList);
   const ownerOk = ownerKind === "user" ? !!userId : tagList.length > 0 && !badTag;
   const user = (users ?? []).find((u) => u.id === userId);
   const cliOwner = ownerKind === "user" ? user?.name || "<user>" : tagList.join(",") || "<tags>";
@@ -588,7 +576,7 @@ type ApiKeyModal =
   | { kind: "revoke-lockout"; key: ApiKey }
   | null;
 
-function ApiKeysTab() {
+function ApiKeysTab({ onOpenOAuth }: { onOpenOAuth: () => void }) {
   const { data, isLoading } = useApiKeys();
   const [modal, setModal] = useState<ApiKeyModal>(null);
   const revoke = useRevokeApiKey();
@@ -714,11 +702,13 @@ function ApiKeysTab() {
           <li>Revoke the old key from the table above.</li>
         </ol>
         <div className="mt-4">
-          <CapabilityNotice level="impossible">
-            API keys have no scopes — every key has full access. Headscale 0.30 adds scoped OAuth clients for
-            limited access; managing them here is planned for the next Head-Control pre-release. Until then use{" "}
-            <Code>headscale api oauth-clients</Code>.
-          </CapabilityNotice>
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            API keys have no scopes — every key has full access. For a program that should do less, make an{" "}
+            <button className="text-indigo-600 hover:underline dark:text-indigo-400" onClick={onOpenOAuth}>
+              OAuth client
+            </button>{" "}
+            with only the scopes it needs.
+          </p>
         </div>
       </Card>
 

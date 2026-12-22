@@ -4,6 +4,7 @@
 import { useState, type ReactNode } from "react";
 import { policyInvalid } from "../api/client";
 import { useReloadPolicy } from "../api/queries";
+import { absoluteTime, relativeTime } from "../lib/format";
 import { Badge, Button, Checkbox, Modal, cn, useToast } from "./ui";
 
 export function CopyButton({ text, label }: { text: string; label?: string }) {
@@ -158,18 +159,43 @@ export function ConfirmDialog({
   );
 }
 
-/** Show-once secret modal (auth keys, API keys). */
+const KEY_STATE_TONE: Record<string, "green" | "gray" | "red" | "yellow"> = {
+  valid: "green",
+  used: "gray",
+  expired: "yellow",
+  revoked: "red",
+};
+
+/** The state headscale reports for a key or an OAuth client. */
+export function StateBadge({ state }: { state: string }) {
+  return <Badge tone={KEY_STATE_TONE[state] ?? "gray"}>{state}</Badge>;
+}
+
+/** When a key that no longer works disappears from headscale's list. */
+export function RemovalNote({ removal }: { removal: string | null }) {
+  if (!removal) return null;
+  return (
+    <span className="block text-[11px] text-slate-400" title={absoluteTime(removal)}>
+      removed {relativeTime(removal)}
+    </span>
+  );
+}
+
+/** Show-once secret modal (auth keys, API keys, OAuth clients). */
 export function SecretModal({
   title,
   secret,
   description,
   extraCommand,
+  children,
   onClose,
 }: {
   title: ReactNode;
   secret: string;
   description?: ReactNode;
   extraCommand?: { label: string; command: string };
+  /** More to show under the secret, such as other forms of it. */
+  children?: ReactNode;
   onClose: () => void;
 }) {
   const [acknowledged, setAcknowledged] = useState(false);
@@ -195,6 +221,7 @@ export function SecretModal({
             </div>
           </div>
         )}
+        {children}
         <Checkbox
           checked={acknowledged}
           onChange={(e) => setAcknowledged(e.target.checked)}

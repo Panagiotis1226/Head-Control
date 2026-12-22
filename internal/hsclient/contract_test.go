@@ -225,11 +225,18 @@ func callEverything(t *testing.T, c *Client) {
 			_, err := c.CreateAuthKey(ctx, CreateAuthKeyRequest{UserID: "1", Tags: []string{"tag:a"}, Description: "d", Reusable: true, Ephemeral: true, Preapproved: true, Expiry: when})
 			return err
 		},
-		"RevokeAuthKey":       func() error { return c.RevokeAuthKey(ctx, "1") },
-		"ListAPIKeys":         func() error { _, err := c.ListAPIKeys(ctx, "1"); return err },
-		"GetAPIKey":           func() error { _, err := c.GetAPIKey(ctx, "1"); return err },
-		"CreateAPIKey":        func() error { _, err := c.CreateAPIKey(ctx, when, "1"); return err },
-		"RevokeAPIKey":        func() error { return c.RevokeAPIKey(ctx, "1") },
+		"RevokeAuthKey":    func() error { return c.RevokeAuthKey(ctx, "1") },
+		"ListAPIKeys":      func() error { _, err := c.ListAPIKeys(ctx, "1"); return err },
+		"GetAPIKey":        func() error { _, err := c.GetAPIKey(ctx, "1"); return err },
+		"CreateAPIKey":     func() error { _, err := c.CreateAPIKey(ctx, when, "1"); return err },
+		"RevokeAPIKey":     func() error { return c.RevokeAPIKey(ctx, "1") },
+		"ListOAuthClients": func() error { _, err := c.ListOAuthClients(ctx); return err },
+		"GetOAuthClient":   func() error { _, err := c.GetOAuthClient(ctx, "abc"); return err },
+		"CreateOAuthClient": func() error {
+			_, err := c.CreateOAuthClient(ctx, CreateOAuthClientRequest{Description: "d", Scopes: []string{"auth_keys"}, Tags: []string{"tag:a"}})
+			return err
+		},
+		"RevokeOAuthClient":   func() error { return c.RevokeOAuthClient(ctx, "abc") },
 		"GetAuthRequest":      func() error { _, err := c.GetAuthRequest(ctx, "abc"); return err },
 		"RegisterAuthRequest": func() error { _, err := c.RegisterAuthRequest(ctx, "abc", "1"); return err },
 		"ApproveAuthRequest":  func() error { return c.ApproveAuthRequest(ctx, "abc") },
@@ -426,6 +433,9 @@ func TestContractTypes(t *testing.T) {
 		{schema: "UpdateUserBody", typ: UserUpdate{}},
 		{schema: "CreateAuthKeyBody", typ: CreateAuthKeyRequest{}},
 		{schema: "CreateDebugNodeBody", typ: DebugNodeRequest{}},
+		{schema: "OAuthClient", typ: OAuthClient{}, local: []string{"key"}},
+		{schema: "CreatedOAuthClient", typ: OAuthClient{}},
+		{schema: "CreateOAuthClientBody", typ: CreateOAuthClientRequest{}},
 	} {
 		sc, ok := s.Components.Schemas[tc.schema]
 		if !ok {
@@ -480,12 +490,24 @@ func TestContractTypes(t *testing.T) {
 	for _, c := range enum.Enum {
 		codes[c] = true
 	}
+	// The scopes offered in the UI are exactly the ones headscale knows.
+	var scopes struct {
+		Enum []string `yaml:"enum"`
+	}
+	scopeNode := doc.Components.Schemas["Scope"]
+	if err := scopeNode.Decode(&scopes); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(scopes.Enum, Scopes) {
+		t.Errorf("scopes of the pinned document:\n  %v\nScopes:\n  %v", scopes.Enum, Scopes)
+	}
 	for _, c := range []string{
 		CodeAuthRequestKind, CodeEmailTaken, CodeExpiryInPast, CodeExpiryRequired, CodeForbidden,
 		CodeInternal, CodeInvalidField, CodeInvalidRequest, CodeNameTaken, CodeNotFound,
 		CodePolicyInvalid, CodePolicyReadOnly, CodePreconditionFailed, CodeRateLimited,
 		CodeRegistrationRefused, CodeTagsNotPermitted, CodeUnauthorized, CodeUnhealthy,
 		CodeUpdateRefused, CodeUserChanged, CodeUserHasNodes, CodeUserManagedByOIDC,
+		CodeInvalidScope, CodeScopeRequiresTags,
 	} {
 		if !codes[c] {
 			t.Errorf("problem code %q is gone from the pinned document", c)

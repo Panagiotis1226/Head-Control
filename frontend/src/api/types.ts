@@ -125,6 +125,25 @@ export interface ApiKey {
   removal: string | null;
 }
 
+/**
+ * A client of headscale's Tailscale-compatible API: an ID and a secret that
+ * a program trades for short-lived tokens with the client's scopes and tags.
+ * The secret also joins nodes in place of an auth key. It has no expiry.
+ */
+export interface OAuthClient {
+  /** The client ID; it is also the middle of the secret. */
+  id: string;
+  key?: string; // full secret ONLY in the create response
+  description: string;
+  scopes: string[];
+  tags: string[];
+  createdBy: UserRef | null;
+  created: string | null;
+  state: "valid" | "revoked" | string;
+  revoked: string | null;
+  removal: string | null;
+}
+
 /** What a machine waits for an answer to, looked up by its auth ID. */
 export interface AuthRequest {
   id: string;

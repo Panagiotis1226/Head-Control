@@ -173,6 +173,58 @@ func scenario(t *testing.T, base, key string) {
 		t.Errorf("a revoked API key = %+v, %v", got, err)
 	}
 
+	// --- OAuth clients ---
+	if _, err := c.CreateOAuthClient(ctx, hsclient.CreateOAuthClientRequest{Scopes: []string{"nope"}}); !hsclient.IsCode(err, hsclient.CodeInvalidScope) {
+		t.Errorf("a scope that does not exist: want invalid_scope, got %v", err)
+	} else if got := hsclient.DetailStrings(err, "scopes"); len(got) != 1 || got[0] != "nope" {
+		t.Errorf("invalid_scope should name the scopes, got %v", got)
+	}
+	if _, err := c.CreateOAuthClient(ctx, hsclient.CreateOAuthClientRequest{Scopes: []string{"devices:core", "users:read"}}); !hsclient.IsCode(err, hsclient.CodeScopeRequiresTags) {
+		t.Errorf("devices:core without tags: want scope_requires_tags, got %v", err)
+	} else if got := hsclient.DetailStrings(err, "scopes"); len(got) != 1 || got[0] != "devices:core" {
+		t.Errorf("scope_requires_tags should name the scopes, got %v", got)
+	}
+	if _, err := c.CreateOAuthClient(ctx, hsclient.CreateOAuthClientRequest{Scopes: []string{"auth_keys"}, Tags: []string{"tag:unknown"}}); !hsclient.IsCode(err, hsclient.CodeTagsNotPermitted) {
+		t.Errorf("a client for a tag the policy lacks: want tags_not_permitted, got %v", err)
+	}
+	oc, err := c.CreateOAuthClient(ctx, hsclient.CreateOAuthClientRequest{
+		Description: "live " + suffix, Scopes: []string{"auth_keys", "devices:core:read"}, Tags: []string{"tag:live"},
+	})
+	if err != nil || oc.State != hsclient.KeyStateValid || !strings.HasPrefix(oc.Key, "hskey-client-"+oc.ID+"-") || len(oc.Tags) != 1 {
+		t.Fatalf("CreateOAuthClient = %+v, %v", oc, err)
+	}
+	readOnly, err := c.CreateOAuthClient(ctx, hsclient.CreateOAuthClientRequest{Scopes: []string{"policy_file:read"}})
+	if err != nil || readOnly.Tags == nil || len(readOnly.Tags) != 0 {
+		t.Fatalf("CreateOAuthClient without tags = %+v, %v", readOnly, err)
+	}
+	listed, err := c.ListOAuthClients(ctx)
+	if err != nil {
+		t.Fatalf("ListOAuthClients: %v", err)
+	}
+	found := 0
+	for _, x := range listed {
+		if x.Key != "" {
+			t.Errorf("a listed OAuth client holds a secret: %s", x.ID)
+		}
+		if x.ID == oc.ID || x.ID == readOnly.ID {
+			found++
+		}
+	}
+	if found != 2 {
+		t.Errorf("ListOAuthClients should hold both new clients, found %d of %d", found, len(listed))
+	}
+	for _, id := range []string{oc.ID, readOnly.ID, oc.ID} { // revoking twice changes nothing
+		if err := c.RevokeOAuthClient(ctx, id); err != nil {
+			t.Errorf("RevokeOAuthClient: %v", err)
+		}
+	}
+	if got, err := c.GetOAuthClient(ctx, oc.ID); err != nil || got.State != hsclient.KeyStateRevoked || got.Revoked == nil || got.Key != "" {
+		t.Errorf("a revoked OAuth client = %+v, %v", got, err)
+	}
+	if _, err := c.GetOAuthClient(ctx, "doesnotexist"); !hsclient.IsNotFound(err) {
+		t.Errorf("an OAuth client that does not exist: want not found, got %v", err)
+	}
+
 	// --- registration and nodes ---
 	authID := "hskey-authreq-" + randomHex(t, 12)
 	req, err := c.CreateDebugNode(ctx, hsclient.DebugNodeRequest{AuthID: authID, Hostname: "live-" + suffix, Routes: []string{"10.99.0.0/24", "0.0.0.0/0"}})

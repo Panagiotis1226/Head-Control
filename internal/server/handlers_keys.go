@@ -220,3 +220,78 @@ func (s *Server) handleRevokeAPIKey(w http.ResponseWriter, r *http.Request) {
 	s.audit(store.AuditEntry{Action: "apikey.revoke", TargetType: "apikey", TargetID: id, TargetName: prefix, CLI: cli})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
+
+// ---- OAuth clients ----
+
+func (s *Server) handleListOAuthClients(w http.ResponseWriter, r *http.Request) {
+	clients, err := s.hs.ListOAuthClients(r.Context())
+	if err != nil {
+		writeUpstreamErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"oauthClients": clients, "scopes": hsclient.Scopes})
+}
+
+func (s *Server) handleCreateOAuthClient(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Description string   `json:"description,omitempty"`
+		Scopes      []string `json:"scopes"`
+		Tags        []string `json:"tags,omitempty"`
+	}
+	if !decodeBody(w, r, &req) {
+		return
+	}
+	if len(req.Scopes) == 0 {
+		writeErr(w, http.StatusBadRequest, "bad_request", "a client needs at least one scope")
+		return
+	}
+	if len([]rune(req.Description)) > maxKeyDescription {
+		writeErr(w, http.StatusBadRequest, "bad_request", fmt.Sprintf("the description can be at most %d characters", maxKeyDescription))
+		return
+	}
+	client, err := s.hs.CreateOAuthClient(r.Context(), hsclient.CreateOAuthClientRequest{
+		Description: req.Description, Scopes: req.Scopes, Tags: req.Tags,
+	})
+	cli := "headscale api oauth-clients create " + shq(strings.Join(req.Scopes, ","))
+	if len(req.Tags) > 0 {
+		cli += " --tags " + shq(strings.Join(req.Tags, ","))
+	}
+	if req.Description != "" {
+		cli += " -d " + shq(req.Description)
+	}
+	if err != nil {
+		s.audit(store.AuditEntry{Action: "oauthclient.create", TargetType: "oauthclient", TargetName: req.Description, Outcome: "error", Error: err.Error(), CLI: cli})
+		writeUpstreamErr(w, err)
+		return
+	}
+	summary := "scopes " + strings.Join(req.Scopes, ", ")
+	if len(req.Tags) > 0 {
+		summary += "; tags " + strings.Join(req.Tags, ", ")
+	}
+	// The audit entry records metadata only — never the client secret.
+	s.audit(store.AuditEntry{
+		Action: "oauthclient.create", TargetType: "oauthclient", TargetID: client.ID, TargetName: req.Description,
+		Summary: summary, CLI: cli,
+	})
+	// The secret is in client.Key — shown once by the UI, never stored.
+	writeJSON(w, http.StatusOK, map[string]any{"oauthClient": client})
+}
+
+// handleRevokeOAuthClient stops a client and every token it minted at
+// once. Keys and nodes made with it stay.
+func (s *Server) handleRevokeOAuthClient(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	name := ""
+	if c, err := s.hs.GetOAuthClient(r.Context(), id); err == nil {
+		name = c.Description
+	}
+	err := s.hs.RevokeOAuthClient(r.Context(), id)
+	cli := "headscale api oauth-clients delete " + shq(id)
+	if err != nil {
+		s.audit(store.AuditEntry{Action: "oauthclient.revoke", TargetType: "oauthclient", TargetID: id, TargetName: name, Outcome: "error", Error: err.Error(), CLI: cli})
+		writeUpstreamErr(w, err)
+		return
+	}
+	s.audit(store.AuditEntry{Action: "oauthclient.revoke", TargetType: "oauthclient", TargetID: id, TargetName: name, CLI: cli})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}

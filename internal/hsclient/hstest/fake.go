@@ -57,6 +57,9 @@ type Fake struct {
 	Nodes    []*hsclient.Node
 	AuthKeys []*hsclient.AuthKey // Key holds the secret; lists leave it out
 	APIKeys  []*hsclient.APIKey
+	// OAuthClients are the OAuth clients; Key holds the secret, which lists
+	// leave out.
+	OAuthClients []*hsclient.OAuthClient
 	// AuthRequests are the requests machines wait for an answer to, by auth
 	// ID. Routes holds the routes a made-up node advertises once registered.
 	AuthRequests map[string]*hsclient.AuthRequest
@@ -257,6 +260,8 @@ var problemStatus = map[string]int{
 	hsclient.CodeUserHasNodes:        http.StatusConflict,
 	hsclient.CodeUserChanged:         http.StatusConflict,
 	hsclient.CodeTagsNotPermitted:    http.StatusUnprocessableEntity,
+	hsclient.CodeInvalidScope:        http.StatusUnprocessableEntity,
+	hsclient.CodeScopeRequiresTags:   http.StatusUnprocessableEntity,
 	hsclient.CodeExpiryRequired:      http.StatusUnprocessableEntity,
 	hsclient.CodeExpiryInPast:        http.StatusUnprocessableEntity,
 	hsclient.CodeAuthRequestKind:     http.StatusConflict,
@@ -362,6 +367,7 @@ var (
 	reUser       = regexp.MustCompile(`^/users/([^/]+)$`)
 	reAuthKey    = regexp.MustCompile(`^/auth-keys/([^/]+)$`)
 	reAPIKey     = regexp.MustCompile(`^/api-keys/([^/]+)$`)
+	reOAuth      = regexp.MustCompile(`^/oauth-clients/([^/]+)$`)
 	reAuthReq    = regexp.MustCompile(`^/auth-requests/([^/]+)$`)
 	reAuthReqAct = regexp.MustCompile(`^/auth-requests/([^/]+)/(register|approve|reject)$`)
 )
@@ -617,6 +623,41 @@ func (f *Fake) handle(w http.ResponseWriter, r *http.Request) {
 				k.Revoked = &now
 				removal := now.Add(7 * 24 * time.Hour)
 				k.Removal = &removal
+			}
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			problem(w, "method_not_allowed", "The method is not allowed here.")
+		}
+
+	// ---- OAuth clients ----
+	case path == "/oauth-clients" && method == http.MethodGet:
+		rows := []any{}
+		for _, c := range f.OAuthClients {
+			rows = append(rows, oauthView(c, false))
+		}
+		f.page(w, r, "oauthClients", rows)
+
+	case path == "/oauth-clients" && method == http.MethodPost:
+		f.createOAuthClient(w, r)
+
+	case reOAuth.MatchString(path):
+		id := reOAuth.FindStringSubmatch(path)[1]
+		var c *hsclient.OAuthClient
+		for _, x := range f.OAuthClients {
+			if x.ID == id {
+				c = x
+			}
+		}
+		switch {
+		case c == nil:
+			notFound(w)
+		case method == http.MethodGet:
+			writeJSON(w, http.StatusOK, oauthView(c, false))
+		case method == http.MethodDelete:
+			if c.Revoked == nil {
+				c.Revoked = &now
+				removal := now.Add(7 * 24 * time.Hour)
+				c.Removal = &removal
 			}
 			w.WriteHeader(http.StatusNoContent)
 		default:
@@ -1188,6 +1229,71 @@ func (f *Fake) authKeyView(k *hsclient.AuthKey, withSecret bool) hsclient.AuthKe
 		out.State = hsclient.KeyStateUsed
 	default:
 		out.State = hsclient.KeyStateValid
+	}
+	if !withSecret {
+		out.Key = ""
+	}
+	return out
+}
+
+// ---- OAuth clients ----
+
+// scopesThatNeedTags make tagged keys and nodes, so a client with one of
+// them needs tags.
+var scopesThatNeedTags = map[string]bool{"devices:core": true, "auth_keys": true}
+
+func (f *Fake) createOAuthClient(w http.ResponseWriter, r *http.Request) {
+	var req hsclient.CreateOAuthClientRequest
+	if !readBody(w, r, &req) {
+		return
+	}
+	if len(req.Scopes) == 0 {
+		problem(w, hsclient.CodeInvalidField, "A field or parameter is not valid.", withField("body.scopes", "expected array length >= 1"))
+		return
+	}
+	var unknown, needTags []string
+	for _, s := range req.Scopes {
+		if !contains(hsclient.Scopes, s) {
+			unknown = append(unknown, s)
+		}
+		if scopesThatNeedTags[s] && len(req.Tags) == 0 {
+			needTags = append(needTags, s)
+		}
+	}
+	if len(unknown) > 0 {
+		problem(w, hsclient.CodeInvalidScope, "Every scope must be one the server knows; details.scopes names the others.",
+			withDetails(map[string]any{"scopes": unknown}))
+		return
+	}
+	if len(needTags) > 0 {
+		problem(w, hsclient.CodeScopeRequiresTags, "These scopes make tagged keys and nodes, so the client needs tags; details.scopes names them.",
+			withDetails(map[string]any{"scopes": needTags}))
+		return
+	}
+	if len(req.Tags) > 0 && !f.checkTags(w, req.Tags) {
+		return
+	}
+	now := time.Now().UTC()
+	id := fmt.Sprintf("%012x", f.nextID)
+	f.nextID++
+	tags := req.Tags
+	if tags == nil {
+		tags = []string{}
+	}
+	c := &hsclient.OAuthClient{
+		ID: id, Key: "hskey-client-" + id + "-secret", Description: req.Description,
+		Scopes: req.Scopes, Tags: tags, Created: &now,
+	}
+	f.OAuthClients = append(f.OAuthClients, c)
+	w.Header().Set("Location", v0+"/oauth-clients/"+c.ID)
+	writeJSON(w, http.StatusCreated, oauthView(c, true))
+}
+
+func oauthView(c *hsclient.OAuthClient, withSecret bool) hsclient.OAuthClient {
+	out := *c
+	out.State = hsclient.KeyStateValid
+	if c.Revoked != nil {
+		out.State = hsclient.KeyStateRevoked
 	}
 	if !withSecret {
 		out.Key = ""

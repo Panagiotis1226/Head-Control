@@ -717,6 +717,122 @@ func TestAuthKeyCreateReturnsSecretOnceAndAuditsWithoutIt(t *testing.T) {
 	}
 }
 
+func TestOAuthClientCreateReturnsSecretOnceAndAuditsWithoutIt(t *testing.T) {
+	env := newTestEnv(t, nil)
+	env.login()
+	env.fake.Policy = `{"tagOwners": {"tag:ci": ["autogroup:member"]}}`
+	type clientList struct {
+		OAuthClients []hsclient.OAuthClient `json:"oauthClients"`
+		Scopes       []string               `json:"scopes"`
+	}
+	type refusal struct {
+		Error struct {
+			Code    string `json:"code"`
+			Details struct {
+				Scopes []string `json:"scopes"`
+				Tags   []string `json:"tags"`
+			} `json:"details"`
+		} `json:"error"`
+	}
+
+	// The list comes with the scopes headscale knows, for the form.
+	listed := decode[clientList](t, env.do("GET", "/api/hs/oauthclients", nil, false))
+	if len(listed.OAuthClients) != 0 || len(listed.Scopes) != len(hsclient.Scopes) {
+		t.Fatalf("empty list: %+v", listed)
+	}
+
+	// Writes need the CSRF token.
+	resp := env.do("POST", "/api/hs/oauthclients", map[string]any{"scopes": []string{"all:read"}}, false)
+	resp.Body.Close()
+	if resp.StatusCode != 403 {
+		t.Fatalf("create without CSRF token: got %d, want 403", resp.StatusCode)
+	}
+
+	resp = env.do("POST", "/api/hs/oauthclients", map[string]any{
+		"description": "ci joiner", "scopes": []string{"devices:core", "auth_keys"}, "tags": []string{"tag:ci"},
+	}, true)
+	out := decode[struct {
+		OAuthClient hsclient.OAuthClient `json:"oauthClient"`
+	}](t, resp)
+	c := out.OAuthClient
+	if !strings.HasPrefix(c.Key, "hskey-client-"+c.ID+"-") {
+		t.Fatalf("create must return the secret, with the client ID in it: %+v", c)
+	}
+	if c.Description != "ci joiner" || len(c.Scopes) != 2 || len(c.Tags) != 1 || c.State != "valid" {
+		t.Fatalf("unexpected client: %+v", c)
+	}
+
+	// The list never carries the secret.
+	listed = decode[clientList](t, env.do("GET", "/api/hs/oauthclients", nil, false))
+	if len(listed.OAuthClients) != 1 || listed.OAuthClients[0].Key != "" || listed.OAuthClients[0].ID != c.ID {
+		t.Fatalf("listed clients: %+v", listed.OAuthClients)
+	}
+
+	// What headscale refuses arrives with its code and the offenders.
+	for name, tc := range map[string]struct {
+		body   map[string]any
+		status int
+		code   string
+		scopes int
+		tags   int
+	}{
+		"no scopes":        {map[string]any{"scopes": []string{}}, 400, "bad_request", 0, 0},
+		"long description": {map[string]any{"scopes": []string{"all:read"}, "description": strings.Repeat("x", 51)}, 400, "bad_request", 0, 0},
+		"unknown scope":    {map[string]any{"scopes": []string{"all:read", "nonsense"}}, 422, "invalid_scope", 1, 0},
+		"needs tags":       {map[string]any{"scopes": []string{"devices:core"}}, 422, "scope_requires_tags", 1, 0},
+		"unknown tag":      {map[string]any{"scopes": []string{"devices:core"}, "tags": []string{"tag:nope"}}, 422, "tags_not_permitted", 0, 1},
+	} {
+		resp = env.do("POST", "/api/hs/oauthclients", tc.body, true)
+		got := decode[refusal](t, resp)
+		if resp.StatusCode != tc.status || got.Error.Code != tc.code ||
+			len(got.Error.Details.Scopes) != tc.scopes || len(got.Error.Details.Tags) != tc.tags {
+			t.Errorf("%s: status %d, %+v", name, resp.StatusCode, got)
+		}
+	}
+
+	// Revoking keeps the record, marked revoked, and can be repeated.
+	for range 2 {
+		resp = env.do("DELETE", "/api/hs/oauthclients/"+c.ID, nil, true)
+		resp.Body.Close()
+		if resp.StatusCode != 200 {
+			t.Fatalf("revoke: got %d", resp.StatusCode)
+		}
+	}
+	listed = decode[clientList](t, env.do("GET", "/api/hs/oauthclients", nil, false))
+	if len(listed.OAuthClients) != 1 || listed.OAuthClients[0].State != "revoked" || listed.OAuthClients[0].Revoked == nil {
+		t.Fatalf("after revoking: %+v", listed.OAuthClients)
+	}
+	resp = env.do("DELETE", "/api/hs/oauthclients/ffffffffffff", nil, true)
+	resp.Body.Close()
+	if resp.StatusCode != 404 {
+		t.Fatalf("revoking an unknown client: got %d, want 404", resp.StatusCode)
+	}
+
+	// The audit trail names the client and what it may do, never the secret.
+	audit := decode[struct {
+		Entries []store.AuditEntry `json:"entries"`
+	}](t, env.do("GET", "/api/audit", nil, false))
+	var created, revoked bool
+	for _, e := range audit.Entries {
+		blob, _ := json.Marshal(e)
+		if bytes.Contains(blob, []byte(c.Key)) || bytes.Contains(blob, []byte(strings.TrimPrefix(c.Key, "hskey-client-"+c.ID+"-"))) {
+			t.Fatalf("audit entry leaks the client secret: %s", blob)
+		}
+		if e.Action == "oauthclient.create" && e.TargetID == c.ID && e.Outcome != "error" {
+			created = true
+			if want := "headscale api oauth-clients create devices:core,auth_keys --tags tag:ci -d 'ci joiner'"; e.CLI != want {
+				t.Errorf("create CLI line: got %q, want %q", e.CLI, want)
+			}
+		}
+		if e.Action == "oauthclient.revoke" && e.TargetID == c.ID && e.TargetName == "ci joiner" {
+			revoked = true
+		}
+	}
+	if !created || !revoked {
+		t.Fatalf("audit entries for create and revoke: created=%t revoked=%t", created, revoked)
+	}
+}
+
 func TestBasePathServing(t *testing.T) {
 	env := newTestEnv(t, func(c *config.Config) { c.BasePath = "/admin" })
 

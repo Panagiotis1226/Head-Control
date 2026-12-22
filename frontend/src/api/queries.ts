@@ -20,6 +20,7 @@ import type {
   Handoff,
   Meta,
   Node,
+  OAuthClient,
   Overview,
   PolicySaveResult,
   PolicyModel,
@@ -90,6 +91,14 @@ export const useApiKeys = () =>
     queryKey: ["apikeys"],
     queryFn: () =>
       get<{ apiKeys: ApiKey[]; uiApiKeyId: string; uiApiKeyPrefix: string }>("/api/hs/apikeys"),
+    refetchInterval: 60_000,
+  });
+
+/** OAuth clients, and the scopes this headscale knows (for the create form). */
+export const useOAuthClients = () =>
+  useQuery({
+    queryKey: ["oauthclients"],
+    queryFn: () => get<{ oauthClients: OAuthClient[]; scopes: string[] }>("/api/hs/oauthclients"),
     refetchInterval: 60_000,
   });
 
@@ -319,6 +328,18 @@ export const useRevokeApiKey = () =>
     del<{ ok: boolean }>(
       `/api/hs/apikeys/${encodeURIComponent(v.id)}${v.confirmSelfLockout ? "?confirmSelfLockout=true" : ""}`,
     ),
+  );
+
+// OAuth clients
+export const useCreateOAuthClient = () =>
+  useInvalidating([["oauthclients"]], (v: { description?: string; scopes: string[]; tags?: string[] }) =>
+    post<{ oauthClient: OAuthClient }>("/api/hs/oauthclients", v),
+  );
+
+/** Stops the client and every token it minted; keys and nodes made with it stay. */
+export const useRevokeOAuthClient = () =>
+  useInvalidating([["oauthclients"]], (v: { id: string }) =>
+    del<{ ok: boolean }>(`/api/hs/oauthclients/${encodeURIComponent(v.id)}`),
   );
 
 // Policy

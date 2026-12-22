@@ -208,6 +208,10 @@ func (s *Server) apiRoutes(r chi.Router) {
 		r.Post("/hs/apikeys", s.handleCreateAPIKey)
 		r.Delete("/hs/apikeys/{id}", s.handleRevokeAPIKey)
 
+		r.Get("/hs/oauthclients", s.handleListOAuthClients)
+		r.Post("/hs/oauthclients", s.handleCreateOAuthClient)
+		r.Delete("/hs/oauthclients/{id}", s.handleRevokeOAuthClient)
+
 		r.Get("/policy", s.handleGetPolicy)
 		r.Put("/policy", s.handleSetPolicy)
 		r.Post("/policy/check", s.handleCheckPolicy)

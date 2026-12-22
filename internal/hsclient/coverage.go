@@ -34,6 +34,11 @@ func CoveredOperations() []string {
 		"POST /api/headscale/v0/api-keys",        // CreateAPIKey
 		"GET /api/headscale/v0/api-keys/{id}",    // GetAPIKey
 		"DELETE /api/headscale/v0/api-keys/{id}", // RevokeAPIKey
+		// OAuth clients
+		"GET /api/headscale/v0/oauth-clients",         // ListOAuthClients
+		"POST /api/headscale/v0/oauth-clients",        // CreateOAuthClient
+		"GET /api/headscale/v0/oauth-clients/{id}",    // GetOAuthClient
+		"DELETE /api/headscale/v0/oauth-clients/{id}", // RevokeOAuthClient
 		// Auth requests
 		"GET /api/headscale/v0/auth-requests/{id}",           // GetAuthRequest
 		"POST /api/headscale/v0/auth-requests/{id}/register", // RegisterAuthRequest
@@ -57,12 +62,7 @@ func CoveredOperations() []string {
 // must account for every operation of the pinned document, so an operation
 // headscale adds or removes fails the contract test until someone decides.
 func UnusedOperations() map[string]string {
-	return map[string]string{
-		"GET /api/headscale/v0/oauth-clients":         "OAuth clients page: planned for 0.3.0-alpha.2",
-		"POST /api/headscale/v0/oauth-clients":        "OAuth clients page: planned for 0.3.0-alpha.2",
-		"GET /api/headscale/v0/oauth-clients/{id}":    "OAuth clients page: planned for 0.3.0-alpha.2",
-		"DELETE /api/headscale/v0/oauth-clients/{id}": "OAuth clients page: planned for 0.3.0-alpha.2",
-	}
+	return map[string]string{}
 }
 
 // LegacyOperations lists the calls that still go to the frozen /api/v1,
