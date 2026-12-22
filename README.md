@@ -26,8 +26,8 @@ Tailscale control-plane experience, for your own coordination server.
 
 ![Head-Control dashboard — fleet overview with health warnings for offline subnet routers](docs/screenshots/dashboard.png)
 
-> **Compatibility:** Head-Control 0.x targets **headscale v0.29.0 – v0.29.8** (tested against
-> v0.29.8). Headscale 0.26–0.28 are unsupported (different node/key APIs). Headscale 0.30 changes
+> **Compatibility:** Head-Control 0.x targets **headscale v0.29.0 – v0.29.9** (tested against
+> v0.29.9). Headscale 0.26–0.28 are unsupported (different node/key APIs). Headscale 0.30 changes
 > the API fundamentally (gRPC removal, new error format) and will need the next Head-Control major.
 > The UI detects your server version at runtime and warns on mismatch.
 
@@ -206,7 +206,7 @@ docker build -t head-control:dev .
 ```
 
 The repository pins headscale's v0.29.3 OpenAPI spec at `testdata/headscale-v0.29.3.swagger.json`
-(unchanged through v0.29.8); a contract test fails if the client and spec ever drift. A separate
+(unchanged through v0.29.9); a contract test fails if the client and spec ever drift. A separate
 workflow fails on known vulnerabilities in the Go toolchain, Go modules or shipped frontend
 packages (`govulncheck`, `pnpm audit --prod`) on every pull request and once a week.
 
