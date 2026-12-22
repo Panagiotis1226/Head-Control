@@ -99,8 +99,8 @@ export function AclsBetaPage() {
         setComment("");
         if (res.warning) toast.error("Saved with warning", res.warning);
         else if (!res.policyChanged) toast.success("Names and descriptions saved (policy unchanged)");
-        else if (res.reloadPending) toast.success("Policy file written — reload headscale to apply");
-        else if (res.mode === "file") toast.success("Policy file written — reload signal sent to headscale");
+        else if (res.reloadPending) toast.error("Policy file written, but headscale does not serve it yet");
+        else if (res.mode === "file") toast.success("Policy file written and reloaded by headscale");
         else toast.success("Policy applied");
         // The saved draft becomes the new base.
         refetch().then((r) => r.data && dispatch({ type: "reset", model: r.data }));
@@ -271,9 +271,7 @@ export function AclsBetaPage() {
             <p className="text-xs text-slate-500 dark:text-slate-400">
               {model.mode === "database"
                 ? "Headscale validates the policy against the live tailnet and applies it immediately."
-                : model.mode === "file"
-                  ? "The policy file is rewritten atomically and headscale is reloaded (or a reload is reported as pending)."
-                  : "Headscale validates the policy first; the mode (database or file) is learned from this save."}{" "}
+                : "Headscale checks the policy first. The policy file is then rewritten atomically, and headscale is asked to reload it and answers whether it is in force."}{" "}
               Comments and untouched sections of the HuJSON document are preserved.
             </p>
             <Input value={comment} onChange={(e) => setComment(e.target.value)} placeholder="Comment for the version history (optional)" />
