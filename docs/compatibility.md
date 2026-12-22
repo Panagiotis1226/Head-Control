@@ -4,7 +4,7 @@
 |---|---|---|
 | 0.x (`hs-v0.29` image tag) | v0.29.0 – v0.29.9 | ✅ supported; tested against v0.29.9 |
 | — | ≤ v0.28 | ❌ unsupported — different node/tag/pre-auth-key APIs (0.26 removed the routes API; 0.28 removed move-node and reshaped tags/keys) |
-| a later release | v0.30+ | planned — 0.30 removes gRPC, switches errors to RFC 7807 and the spec to OpenAPI 3.1 |
+| 0.3 pre-releases (`hs-v0.30` image tag, [`headscale-0.30` branch](https://github.com/Panagiotis1226/Head-Control/tree/headscale-0.30)) | v0.30 pre-releases | 🧪 in testing — 0.30 removes gRPC and replaces the API, so 0.2.x does not work with it |
 
 Head-Control checks the server's `/version` at runtime and shows a warning banner on any mismatch;
 operations may still work partially, but no guarantees.

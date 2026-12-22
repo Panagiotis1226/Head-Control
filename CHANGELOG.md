@@ -6,6 +6,23 @@ All notable changes to Head-Control are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.3] — 2026-12-22
+
+A new licence; the program itself is unchanged. Nothing to do when upgrading from 0.2.2.
+
+### Licence
+- **Head-Control is now open source under the GNU AGPL version 3**, instead of MIT with the
+  Commons Clause. It stays free to use, change and self-host, personally or in a company. New:
+  whoever offers a changed version to others, including as a hosted service, has to give them its
+  source under the same licence; and selling is no longer forbidden. Releases up to 0.2.2 keep the
+  licence they were published under.
+
+### Changed
+- Pointed at a headscale 0.30 server, the version warning now says where to go: the Head-Control
+  0.3 pre-releases (image tag `hs-v0.30`). The About text and the docs say the same.
+- The README asks for testers of the 0.3 pre-releases, points out the similarly named HeadControl
+  project, and states the AI authorship together with what stands behind a release.
+
 ## [0.2.2] — 2026-12-22
 
 ### Security
@@ -190,7 +207,8 @@ Initial release.
 - Contract test pinned to headscale v0.29.3's OpenAPI spec; CI smoke test against a real
   headscale.
 
-[Unreleased]: https://github.com/Panagiotis1226/Head-Control/compare/v0.2.2...HEAD
+[Unreleased]: https://github.com/Panagiotis1226/Head-Control/compare/v0.2.3...HEAD
+[0.2.3]: https://github.com/Panagiotis1226/Head-Control/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/Panagiotis1226/Head-Control/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/Panagiotis1226/Head-Control/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/Panagiotis1226/Head-Control/compare/v0.1.3...v0.2.0
