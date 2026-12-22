@@ -1,15 +1,14 @@
-name: Dev image
+name: headscale 0.30 dev image
 
-# Publishes a pre-release image for every push to the dev branch so changes
-# can be tried without building locally:
-#   ghcr.io/<owner>/head-control:dev          (moving tag, latest dev push)
-#   ghcr.io/<owner>/head-control:dev-<sha>    (pinned to one commit)
-# It never touches :latest, version tags or the hs-v0.29 alias — those come
-# only from release.yaml.
+# headscale-0.30 branch copy. Publishes an image for every push to that branch
+# so work in progress can be tried without building locally:
+#   ghcr.io/<owner>/head-control:hs-v0.30-dev         (moving, latest push)
+#   ghcr.io/<owner>/head-control:hs-v0.30-dev-<sha>   (pinned to one commit)
+# It never touches :dev, :latest, 0.2.x tags or the hs-v0.29 alias.
 
 on:
   push:
-    branches: [dev]
+    branches: [headscale-0.30]
   workflow_dispatch:
 
 permissions:
@@ -17,7 +16,7 @@ permissions:
   packages: write
 
 concurrency:
-  group: dev-image
+  group: hs030-dev-image
   cancel-in-progress: true
 
 jobs:
@@ -65,26 +64,23 @@ jobs:
         with:
           images: ghcr.io/${{ github.repository_owner }}/head-control
           tags: |
-            type=raw,value=dev
-            type=raw,value=dev-{{sha}}
+            type=raw,value=hs-v0.30-dev
+            type=raw,value=hs-v0.30-dev-{{sha}}
       - id: version
-        # Shown in the UI footer. dev takes its version from the same place a
-        # release does: the newest version heading in CHANGELOG.md. When dev
-        # has exactly the content of that released version it reports the
-        # same version ("0.2.0"); when it is ahead of the release, or the
-        # release has not happened yet, it reports "0.2.0-dev". The commit
-        # stays identifiable through the dev-<sha> image tag.
+        # Shown in the UI footer. This branch's pre-releases are 0.3.0-alpha.N;
+        # the newest such heading in CHANGELOG.md is the version, with -dev
+        # unless the branch holds exactly that pre-release's content. Before
+        # the first pre-release exists it is plain "0.3.0-dev".
         run: |
           set -euo pipefail
           version=$(grep -m1 -oP '^## \[\K[0-9]+\.[0-9]+\.[0-9]+[^\]]*(?=\])' CHANGELOG.md || true)
-          if [ -z "$version" ]; then
-            latest=$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || echo v0.0.0)
-            version=${latest#v}
-          fi
-          version=${version%-dev}
+          case "$version" in
+            0.3.*) ;;
+            *) version="0.3.0" ;;
+          esac
           released=$(git rev-parse -q --verify "refs/tags/v${version}^{tree}" || true)
           if [ -n "$released" ] && [ "$released" = "$(git rev-parse 'HEAD^{tree}')" ]; then
-            echo "dev matches release v${version}"
+            echo "branch matches pre-release v${version}"
           else
             version="${version}-dev"
           fi

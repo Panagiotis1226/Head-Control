@@ -1,14 +1,11 @@
 name: Vulnerability scan
 
-# Runs on every pull request and every push to main or dev, and once a week on
-# main, so an advisory published after the last change still shows up. A
-# failed scheduled run is reported to the repository owner by GitHub.
+# headscale-0.30 branch copy: runs on every push to that branch. (Scheduled
+# runs only ever use the default branch's copy of this file.)
 on:
   push:
-    branches: [main, dev]
+    branches: [headscale-0.30]
   pull_request:
-  schedule:
-    - cron: "17 6 * * 1" # Mondays 06:17 UTC
   workflow_dispatch:
 
 permissions:

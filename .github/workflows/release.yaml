@@ -1,21 +1,20 @@
 name: Release
 
-# Publishes a release in two ways:
+# headscale-0.30 branch copy. Publishes PRE-RELEASES of the 0.3.0 line:
 #
-#  - Automatically, on every push to main: the newest version heading in
-#    CHANGELOG.md (e.g. "## [0.1.3]") is released if its tag v0.1.3 does not
-#    exist yet. Merging a PR that cuts a new changelog version is all it
-#    takes; merges that don't add a version publish nothing.
-#  - Manually, by pushing a v* tag (as before).
+#  - On every push to headscale-0.30: the newest version heading in
+#    CHANGELOG.md (e.g. "## [0.3.0-alpha.1]") is published if its tag does
+#    not exist yet. Pushes that add no new heading publish nothing.
+#  - Only versions with a pre-release suffix are published from this branch;
+#    a plain x.y.z heading is refused, so this branch can never move
+#    :latest, the 0.2 tags, :dev or the hs-v0.29 alias.
 #
-# Either way: tests run, the image is built and pushed, then the tag and a
-# GitHub Release (notes = that changelog section) are created. Tags created by
-# this workflow use GITHUB_TOKEN, which does not trigger another run.
+# Tests run, the image is built and pushed as its exact version plus the
+# moving tag hs-v0.30, then the tag and a GitHub pre-release are created.
 
 on:
   push:
-    branches: [main]
-    tags: ["v*"]
+    branches: [headscale-0.30]
   workflow_dispatch:
 
 permissions:
@@ -59,6 +58,11 @@ jobs:
             fi
           fi
           case "$version" in *-*) prerelease=true ;; *) prerelease=false ;; esac
+          # This branch only ever publishes pre-releases.
+          if [ "$publish" = "true" ] && [ "$prerelease" != "true" ]; then
+            echo "::error::$version has no pre-release suffix; the headscale-0.30 branch publishes only pre-releases (0.3.0-alpha.N)."
+            exit 1
+          fi
           {
             echo "version=$version"
             echo "prerelease=$prerelease"
@@ -107,33 +111,16 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - id: devsync
-        # Keep :dev and the release on the same version: when the dev branch
-        # holds exactly the content being released, the release image is also
-        # published as :dev. When dev is ahead (features under test), :dev is
-        # left alone.
-        run: |
-          set -euo pipefail
-          same=false
-          if git fetch --quiet --depth=1 origin dev 2>/dev/null &&
-            [ "$(git rev-parse 'FETCH_HEAD^{tree}')" = "$(git rev-parse 'HEAD^{tree}')" ]; then
-            same=true
-          fi
-          echo "dev has the released content: $same"
-          echo "same=$same" >> "$GITHUB_OUTPUT"
       - id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ghcr.io/${{ github.repository_owner }}/head-control
-          # Pre-releases (0.1.2-dev, 0.2.0-rc1, ...) publish only their own
-          # version tag; latest and the compat alias track real releases.
+          # The exact version, plus a moving alias for testers of this line.
           tags: |
-            type=semver,pattern={{version}},value=v${{ env.VERSION }}
-            type=semver,pattern={{major}}.{{minor}},value=v${{ env.VERSION }},enable=${{ env.PRERELEASE == 'false' }}
-            type=raw,value=latest,enable=${{ env.PRERELEASE == 'false' }}
-            # Compat alias: this release line targets headscale 0.29.x.
-            type=raw,value=hs-v0.29,enable=${{ env.PRERELEASE == 'false' }}
-            type=raw,value=dev,enable=${{ env.PRERELEASE == 'false' && steps.devsync.outputs.same == 'true' }}
+            type=raw,value=${{ env.VERSION }}
+            type=raw,value=hs-v0.30
+          flavor: |
+            latest=false
       - id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:

@@ -21,6 +21,25 @@ request opened against it, on any branch.
   what the diff cannot say for itself. This is well below what an agent will
   produce by default, so cut before you post.
 
+## This branch: `headscale-0.30`
+
+This is the long-lived branch for headscale 0.30, which replaces headscale's API
+(`/api/v1` → `/api/headscale/v0`). It follows headscale's pre-releases and is
+**not merged into `main` or `dev`** until its owner says so.
+
+- It supports headscale 0.30 only. `main` (0.2.x) supports headscale 0.29.
+- Fixes that land on `main` are merged *into* this branch, never the other way.
+- Every push builds `ghcr.io/panagiotis1226/head-control:hs-v0.30-dev`.
+- A new `## [0.3.0-alpha.N]` (or `-beta.N`, `-rc.N`) heading in `CHANGELOG.md`
+  publishes that pre-release: image `0.3.0-alpha.N`, the moving tag `hs-v0.30`,
+  a git tag and a GitHub pre-release. A heading without a pre-release suffix is
+  refused here, so this branch can never move `latest`, `0.2`, `dev` or `hs-v0.29`.
+- `testdata/headscale-v0.30.0-*.yaml` is headscale's API document for the
+  pre-release this branch targets. When headscale publishes a newer one, replace
+  it and fix what the contract test reports.
+- The rules below about attribution, pull requests and pinned actions apply here too.
+  The `dev`/`main` workflow notes describe those branches, not this one.
+
 ## Workflow
 
 - Work on `dev`. `main` is the release branch: a merge to `main` that adds a new
