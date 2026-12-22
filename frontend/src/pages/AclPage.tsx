@@ -1,15 +1,15 @@
 // Access Controls: CodeMirror HuJSON editor with server-side validation
-// (POST /api/policy/check as a mandatory pre-save gate), dual-mode saving,
-// UI-local version history with diff + rollback, and warn-only lints for
-// headscale 0.29 policy semantics.
+// (headscale's own checks, with each problem marked on its line), saving in
+// both policy modes, UI-local version history with diff + rollback, and
+// warn-only lints for headscale 0.30 policy semantics.
 
 import { json } from "@codemirror/lang-json";
 import { MergeView } from "@codemirror/merge";
-import { EditorState } from "@codemirror/state";
-import { EditorView, keymap, lineNumbers } from "@codemirror/view";
+import { EditorState, StateEffect, StateField } from "@codemirror/state";
+import { Decoration, EditorView, keymap, lineNumbers, type DecorationSet } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ApiError } from "../api/client";
+import { ApiError, policyInvalid } from "../api/client";
 import {
   checkPolicy,
   getPolicyVersion,
@@ -17,51 +17,37 @@ import {
   usePolicyVersions,
   useSavePolicy,
 } from "../api/queries";
-import type { PolicyVersion } from "../api/types";
+import type { PolicyInvalidDetails, PolicyVersion } from "../api/types";
 import { PageHeader } from "../components/Layout";
 import { CliHint, Code, ConfirmDialog, PolicyReloadPending, errorText } from "../components/common";
 import { Badge, Button, Card, Input, Modal, cn, useToast } from "../components/ui";
 import { relativeTime } from "../lib/format";
+import { contentHints } from "./policyHints";
 
-// ---- warn-only content lints (headscale 0.29 semantics) ----
+// ---- problem lines ----
 
-interface Hint {
-  level: "warn" | "info";
-  text: string;
-}
-
-function contentHints(doc: string): Hint[] {
-  const hints: Hint[] = [];
-  if (/"src"\s*:\s*\[[^\]]*"\*"/.test(doc)) {
-    hints.push({
-      level: "warn",
-      text: 'Since headscale 0.29, "*" matches only tailnet addresses (CGNAT + ULA). Use "autogroup:danger-all" (source-only) to match ALL IPs.',
-    });
-  }
-  if (/"proto"\s*:\s*"icmp"/.test(doc)) {
-    hints.push({
-      level: "warn",
-      text: '"proto": "icmp" matches ICMPv4 only since 0.29 — add a second rule with "proto": "ipv6-icmp" for IPv6.',
-    });
-  }
-  if (/"ssh"\s*:/.test(doc) && /"dst"\s*:\s*\[[^\]]*"\*"/.test(doc)) {
-    hints.push({
-      level: "warn",
-      text: "SSH rules reject the wildcard destination since 0.28 — use autogroup:member / autogroup:tagged.",
-    });
-  }
-  for (const section of ["postures", "srcPosture", "ipsets"]) {
-    if (new RegExp(`"${section}"\\s*:`).test(doc)) {
-      hints.push({ level: "warn", text: `"${section}" is a Tailscale-only feature — headscale does not support it.` });
+// Lines headscale found a problem on are tinted in the editor. The marks are
+// set from a check or a refused save and cleared by the next edit.
+const setProblemLines = StateEffect.define<number[]>();
+const problemLine = Decoration.line({ class: "cm-problem-line" });
+const problemLines = StateField.define<DecorationSet>({
+  create: () => Decoration.none,
+  update(marks, tr) {
+    if (tr.docChanged) marks = Decoration.none;
+    for (const e of tr.effects) {
+      if (!e.is(setProblemLines)) continue;
+      const lines = [...new Set(e.value)].filter((n) => n >= 1 && n <= tr.state.doc.lines).sort((x, y) => x - y);
+      marks = Decoration.set(lines.map((n) => problemLine.range(tr.state.doc.line(n).from)));
     }
-  }
-  if (/"acls"\s*:/.test(doc) && !/"grants"\s*:/.test(doc)) {
-    hints.push({
-      level: "info",
-      text: 'headscale marks "acls" as legacy — "grants" (with ip/app/via, added in 0.29) is recommended for new policies.',
-    });
-  }
-  return hints;
+    return marks;
+  },
+  provide: (f) => EditorView.decorations.from(f),
+});
+
+/** The lines the problems and failed tests of a refused policy point at. */
+function problemLineNumbers(d: PolicyInvalidDetails | undefined): number[] {
+  if (!d) return [];
+  return [...d.policyErrors, ...d.failedTests].map((p) => p.line).filter((n): n is number => typeof n === "number");
 }
 
 const SNIPPETS: Array<{ label: string; text: string }> = [
@@ -71,8 +57,9 @@ const SNIPPETS: Array<{ label: string; text: string }> = [
   { label: "tagOwner", text: `"tag:server": ["group:example"]` },
   { label: "host", text: `"router": "10.0.0.1"` },
   { label: "autoApprover", text: `"autoApprovers": {"routes": {"10.0.0.0/24": ["tag:router"]}, "exitNode": ["tag:exit"]}` },
-  { label: "ssh rule", text: `{"action": "accept", "src": ["group:admins"], "dst": ["autogroup:member"], "users": ["autogroup:nonroot"]}` },
-  { label: "ssh check", text: `{"action": "check", "checkPeriod": "12h", "src": ["group:admins"], "dst": ["autogroup:member"], "users": ["root"]}` },
+  { label: "ssh rule", text: `{"action": "accept", "src": ["group:admins"], "dst": ["tag:server"], "users": ["autogroup:nonroot"]}` },
+  { label: "ssh own devices", text: `{"action": "accept", "src": ["autogroup:member"], "dst": ["autogroup:self"], "users": ["autogroup:nonroot"]}` },
+  { label: "ssh check", text: `{"action": "check", "checkPeriod": "12h", "src": ["group:admins"], "dst": ["tag:server"], "users": ["root"]}` },
   { label: "test", text: `{"src": "alice@", "accept": ["tag:server:443"], "deny": ["tag:db:5432"]}` },
 ];
 
@@ -88,7 +75,9 @@ export function AclPage() {
   const viewRef = useRef<EditorView | null>(null);
   const [dirty, setDirty] = useState(false);
   const [checking, setChecking] = useState(false);
-  const [checkResult, setCheckResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const [checkResult, setCheckResult] = useState<{ ok: boolean; message: string; details?: PolicyInvalidDetails } | null>(
+    null,
+  );
   const [saveModal, setSaveModal] = useState(false);
   const [comment, setComment] = useState("");
   const [diffVersion, setDiffVersion] = useState<PolicyVersion | null>(null);
@@ -110,9 +99,11 @@ export function AclPage() {
           history(),
           keymap.of([...defaultKeymap, ...historyKeymap, indentWithTab]),
           json(),
+          problemLines,
           EditorView.theme({
             "&": { minHeight: "24rem", maxHeight: "60vh" },
             ".cm-scroller": { overflow: "auto", fontFamily: "ui-monospace, monospace" },
+            ".cm-problem-line": { backgroundColor: "rgba(239, 68, 68, 0.16)" },
           }),
           EditorView.updateListener.of((u) => {
             if (u.docChanged) {
@@ -145,15 +136,32 @@ export function AclPage() {
   const doc = () => viewRef.current?.state.doc.toString() ?? "";
   const hints = useMemo(() => (state ? contentHints(dirty ? doc() : state.policy) : []), [state, dirty, checkResult]);
 
+  // Shows why a check or a save failed. A policy headscale refused comes
+  // with its problems; their lines are marked in the editor.
+  const showFailure = (e: unknown) => {
+    const details = policyInvalid(e);
+    setCheckResult({ ok: false, message: errorText(e), details });
+    viewRef.current?.dispatch({ effects: setProblemLines.of(problemLineNumbers(details)) });
+  };
+
+  const goToLine = (line: number, column?: number | null) => {
+    const view = viewRef.current;
+    if (!view || line < 1 || line > view.state.doc.lines) return;
+    const l = view.state.doc.line(line);
+    const pos = Math.min(l.from + Math.max((column ?? 1) - 1, 0), l.to);
+    view.dispatch({ selection: { anchor: pos }, effects: EditorView.scrollIntoView(pos, { y: "center" }) });
+    view.focus();
+  };
+
   const runCheck = async (): Promise<boolean> => {
     setChecking(true);
     try {
       await checkPolicy(doc());
+      viewRef.current?.dispatch({ effects: setProblemLines.of([]) });
       setCheckResult({ ok: true, message: "Policy is valid against the live tailnet (users, nodes, tests all pass)." });
       return true;
     } catch (e) {
-      const msg = e instanceof ApiError ? (e.headscaleMessage || e.message) : errorText(e);
-      setCheckResult({ ok: false, message: msg });
+      showFailure(e);
       return false;
     } finally {
       setChecking(false);
@@ -161,14 +169,9 @@ export function AclPage() {
   };
 
   // overwrite: save even though the policy changed since it was loaded.
-  const doSave = async (overwrite = false) => {
-    // check is a mandatory gate before every save.
-    if (!(await runCheck())) {
-      setSaveModal(false);
-      setConflict(false);
-      toast.error("Validation failed — fix the policy and try again");
-      return;
-    }
+  // Headscale checks the policy as part of the save; one it refuses comes
+  // back with its problems, and nothing is stored.
+  const doSave = (overwrite = false) => {
     save.mutate(
       { policy: doc(), comment: comment || undefined, baseHash: overwrite ? undefined : baseHash.current || undefined },
       {
@@ -177,12 +180,13 @@ export function AclPage() {
           setConflict(false);
           setComment("");
           setDirty(false);
+          setCheckResult(null);
           if (res.warning) {
             toast.error("Saved with warning", res.warning);
           } else if (res.reloadPending) {
-            toast.success("Policy file written — reload headscale to apply");
+            toast.error("Policy file written, but headscale does not serve it yet");
           } else if (res.mode === "file") {
-            toast.success("Policy file written — reload signal sent to headscale");
+            toast.success("Policy file written and reloaded by headscale");
           } else {
             toast.success("Policy applied");
           }
@@ -196,6 +200,12 @@ export function AclPage() {
             return;
           }
           setConflict(false);
+          setSaveModal(false);
+          if (policyInvalid(e)) {
+            showFailure(e);
+            toast.error("Headscale refused the policy — nothing was saved", "The problems are listed below the editor.");
+            return;
+          }
           toast.error("Save failed", errorText(e));
         },
       },
@@ -261,7 +271,11 @@ export function AclPage() {
               )}
             >
               <p className="font-medium">{checkResult.ok ? "✓ Valid" : "✕ Validation failed"}</p>
-              <pre className="mt-1 whitespace-pre-wrap font-mono text-xs">{checkResult.message}</pre>
+              {checkResult.details ? (
+                <ProblemList details={checkResult.details} onJump={goToLine} />
+              ) : (
+                <pre className="mt-1 whitespace-pre-wrap font-mono text-xs">{checkResult.message}</pre>
+              )}
             </div>
           )}
 
@@ -335,7 +349,7 @@ export function AclPage() {
           title="The policy changed since you loaded it"
           danger
           confirmLabel="Overwrite with my version"
-          busy={save.isPending || checking}
+          busy={save.isPending}
           message={
             <>
               <p>
@@ -360,9 +374,7 @@ export function AclPage() {
               The policy is validated against the live tailnet before applying (including{" "}
               <Code>tests</Code>/<Code>sshTests</Code>).{" "}
               {state.mode === "file"
-                ? state.dockerReload
-                  ? "The mounted policy file is replaced atomically, then headscale is reloaded via SIGHUP."
-                  : "The mounted policy file is replaced atomically; you must reload headscale manually afterwards."
+                ? "The mounted policy file is replaced atomically, then headscale is asked to reload it and answers whether it is in force."
                 : "In database mode changes apply and push to nodes immediately."}
             </p>
             <label className="block [&>*+*]:mt-1">
@@ -371,11 +383,11 @@ export function AclPage() {
             </label>
             <div className="flex justify-end gap-2">
               <Button onClick={() => setSaveModal(false)}>Cancel</Button>
-              <Button variant="primary" loading={save.isPending || checking} onClick={() => doSave()}>
+              <Button variant="primary" loading={save.isPending} onClick={() => doSave()}>
                 Check &amp; save
               </Button>
             </div>
-            <CliHint command="headscale policy check -f policy.hujson && headscale policy set -f policy.hujson" />
+            <CliHint command="headscale policy set policy.hujson --dry-run && headscale policy set policy.hujson" />
           </div>
         </Modal>
       )}
@@ -409,12 +421,9 @@ function ModeBanner({ state }: { state: NonNullable<ReturnType<typeof usePolicy>
       <div className="mb-4 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-200">
         <Badge tone="yellow">file mode (managed)</Badge>
         <span className="ml-2">
-          Saving replaces the mounted policy file
-          {state.dockerReload
-            ? " and reloads headscale automatically (SIGHUP via the Docker integration)."
-            : " — then reload headscale yourself:"}
+          Headscale reads its policy from <Code>{state.path || "a file"}</Code>. Saving replaces that file and asks
+          headscale to reload it.
         </span>
-        {!state.dockerReload && <Code>docker kill -s HUP headscale</Code>}
         {state.reloadPending && (
           <div className="mt-2">
             <PolicyReloadPending />
@@ -429,27 +438,79 @@ function ModeBanner({ state }: { state: NonNullable<ReturnType<typeof usePolicy>
         <p>
           <Badge tone="red">file mode (read-only)</Badge>
           <span className="ml-2">
-            Headscale runs with <Code>policy.mode: file</Code> and the policy file isn't mounted
-            writable here.
+            Headscale reads its policy from <Code>{state.path || "a file"}</Code> (<Code>policy.mode: file</Code>) and
+            that file isn't mounted writable here.
           </span>
         </p>
         <p className="text-xs">
           To edit from this UI: mount the policy file into the Head-Control container
-          (<Code>POLICY_FILE_PATH</Code>) — optionally with the Docker reload integration — or switch
-          headscale to <Code>policy.mode: database</Code>. The editor still works as a scratchpad and{" "}
-          <strong>Check</strong> validates against the live server.
+          (<Code>POLICY_FILE_PATH</Code>), or switch headscale to <Code>policy.mode: database</Code>. The editor
+          still works as a scratchpad and <strong>Check</strong> validates against the live server.
         </p>
       </div>
     );
   }
+  return null;
+}
+
+/**
+ * The problems and failed tests of a policy headscale refused. A problem
+ * with a place in the text links to its line.
+ */
+function ProblemList({
+  details,
+  onJump,
+}: {
+  details: PolicyInvalidDetails;
+  onJump: (line: number, column?: number | null) => void;
+}) {
+  const where = (line: number | null, column: number | null) =>
+    line ? (
+      <button
+        type="button"
+        onClick={() => onJump(line, column)}
+        className="mr-1.5 shrink-0 rounded-sm bg-red-100 px-1.5 font-mono text-[11px] font-medium underline-offset-2 hover:underline dark:bg-red-900/60"
+        title="Go to this line"
+      >
+        line {line}
+        {column ? `:${column}` : ""}
+      </button>
+    ) : null;
+  const moreErrors = details.policyErrorCount - details.policyErrors.length;
+  const moreTests = details.failedTestCount - details.failedTests.length;
   return (
-    <div className="mb-4 rounded-md border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-700 dark:border-slate-600 dark:bg-slate-800/60 dark:text-slate-300">
-      <Badge tone="gray">mode not yet known</Badge>
-      <span className="ml-2">
-        The first save reveals whether headscale runs in database or file mode (Head-Control never
-        probes with writes).
-      </span>
-    </div>
+    <ul className="mt-1.5 space-y-1 text-xs">
+      {details.policyErrors.map((e, i) => (
+        <li key={`e${i}`} className="flex items-start">
+          {where(e.line, e.column)}
+          <span className="min-w-0 break-words font-mono">{e.message}</span>
+        </li>
+      ))}
+      {moreErrors > 0 && <li>… and {moreErrors} more problems</li>}
+      {details.failedTests.map((t, i) => (
+        <li key={`t${i}`} className="flex items-start">
+          {where(t.line, t.column)}
+          <span className="min-w-0 break-words">
+            {t.kind === "ssh" ? "SSH test" : "Test"} #{t.index + 1} failed: <span className="font-mono">{t.src}</span> →{" "}
+            <span className="font-mono">{t.dst}</span>
+            {t.user ? (
+              <>
+                {" "}
+                as <span className="font-mono">{t.user}</span>
+              </>
+            ) : null}{" "}
+            should be <strong>{t.want}</strong>, is <strong>{t.got}</strong>
+          </span>
+        </li>
+      ))}
+      {moreTests > 0 && <li>… and {moreTests} more failed tests</li>}
+      {details.testsNotRun > 0 && (
+        <li>
+          {details.testsNotRun} {details.testsNotRun === 1 ? "test was" : "tests were"} not run because the policy has
+          problems.
+        </li>
+      )}
+    </ul>
   );
 }
 

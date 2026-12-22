@@ -1,22 +1,22 @@
-// Keys: pre-auth keys (filters, labels, create/expire/delete) and API keys
-// (create/expire/delete with self-lockout guard, guided rotation checklist).
+// Keys: auth keys (filters, notes, create/revoke) and API keys (create/revoke
+// with self-lockout guard, guided rotation checklist). Headscale 0.30 revokes
+// keys instead of deleting them: a revoked key stops working at once and its
+// record stays listed, marked revoked, until headscale removes it.
 
 import { useMemo, useState } from "react";
 import { ApiError } from "../api/client";
 import {
   useApiKeys,
+  useAuthKeys,
   useCreateApiKey,
-  useCreatePreAuthKey,
-  useDeleteApiKey,
-  useDeletePreAuthKey,
-  useExpireApiKey,
-  useExpirePreAuthKey,
+  useCreateAuthKey,
   useMeta,
-  usePreAuthKeys,
+  useRevokeApiKey,
+  useRevokeAuthKey,
   useSetKeyLabel,
   useUsers,
 } from "../api/queries";
-import type { ApiKey, PreAuthKey } from "../api/types";
+import type { ApiKey, AuthKey } from "../api/types";
 import { PageHeader } from "../components/Layout";
 import {
   CapabilityNotice,
@@ -28,21 +28,45 @@ import {
   errorText,
 } from "../components/common";
 import { Badge, Button, Card, Checkbox, EmptyState, Field, Input, Modal, RowMenu, Select, Table, Td, Th, useToast } from "../components/ui";
-import { DAY, expiresWithin, isExpired, relativeTime, userLabel } from "../lib/format";
+import { DAY, absoluteTime, expiresWithin, ownerLabel, relativeTime, userLabel } from "../lib/format";
+
+/** headscale's limit for an auth key's description. */
+const MAX_DESCRIPTION = 50;
+
+const STATE_TONE: Record<string, "green" | "gray" | "red" | "yellow"> = {
+  valid: "green",
+  used: "gray",
+  expired: "yellow",
+  revoked: "red",
+};
+
+function StateBadge({ state }: { state: string }) {
+  return <Badge tone={STATE_TONE[state] ?? "gray"}>{state}</Badge>;
+}
+
+/** When a key that no longer works disappears from headscale's list. */
+function RemovalNote({ removal }: { removal: string | null }) {
+  if (!removal) return null;
+  return (
+    <span className="block text-[11px] text-slate-400" title={absoluteTime(removal)}>
+      removed {relativeTime(removal)}
+    </span>
+  );
+}
 
 export function KeysPage() {
-  const [tab, setTab] = useState<"preauth" | "api">("preauth");
+  const [tab, setTab] = useState<"auth" | "api">("auth");
   return (
     <>
       <PageHeader
         title="Keys"
-        subtitle="Pre-auth keys register devices unattended; API keys grant access to the headscale API."
+        subtitle="Auth keys register devices unattended; API keys grant access to the headscale API."
       />
 
       <div className="mb-4 flex max-w-md gap-1 rounded-md bg-slate-100 p-1 dark:bg-slate-800">
         {(
           [
-            ["preauth", "Pre-auth keys"],
+            ["auth", "Auth keys"],
             ["api", "API keys"],
           ] as const
         ).map(([value, label]) => (
@@ -60,90 +84,80 @@ export function KeysPage() {
         ))}
       </div>
 
-      {tab === "preauth" ? <PreAuthKeysTab /> : <ApiKeysTab />}
+      {tab === "auth" ? <AuthKeysTab /> : <ApiKeysTab />}
     </>
   );
 }
 
-// ---- pre-auth keys ----
+// ---- auth keys ----
 
-type PakState = "all" | "active" | "used" | "expired";
+type StateFilter = "working" | "all" | "valid" | "used" | "expired" | "revoked";
 
-type PakModal =
+type AuthKeyModal =
   | { kind: "create" }
-  | { kind: "label"; pak: PreAuthKey }
-  | { kind: "expire"; pak: PreAuthKey }
-  | { kind: "delete"; pak: PreAuthKey }
+  | { kind: "label"; authKey: AuthKey }
+  | { kind: "revoke"; authKey: AuthKey }
   | null;
 
-function pakMatchesState(k: PreAuthKey, state: PakState): boolean {
-  switch (state) {
-    case "all":
-      return true;
-    case "expired":
-      return isExpired(k.expiration);
-    case "used":
-      return k.used;
-    case "active":
-      return !isExpired(k.expiration) && (k.reusable || !k.used);
-  }
+/** How a key shows without its secret: the part of it headscale still knows. */
+const authKeyName = (k: AuthKey) => `hskey-auth-${k.prefix}-…`;
+
+function matchesState(state: string, filter: StateFilter): boolean {
+  if (filter === "all") return true;
+  if (filter === "working") return state === "valid";
+  return state === filter;
 }
 
-function PreAuthKeysTab() {
-  const { data, isLoading } = usePreAuthKeys();
+function AuthKeysTab() {
+  const { data, isLoading } = useAuthKeys();
   const { data: users } = useUsers();
   const { data: meta } = useMeta();
-  const [userFilter, setUserFilter] = useState("");
-  const [stateFilter, setStateFilter] = useState<PakState>("all");
+  // "" = everyone, "tags" = keys for tags, otherwise a user ID.
+  const [ownerFilter, setOwnerFilter] = useState("");
+  const [stateFilter, setStateFilter] = useState<StateFilter>("all");
   const [onlyEphemeral, setOnlyEphemeral] = useState(false);
-  const [onlyTagged, setOnlyTagged] = useState(false);
-  const [modal, setModal] = useState<PakModal>(null);
+  const [modal, setModal] = useState<AuthKeyModal>(null);
 
-  const expire = useExpirePreAuthKey();
-  const deleteKey = useDeletePreAuthKey();
+  const revoke = useRevokeAuthKey();
   const toast = useToast();
 
-  const keys = data?.preAuthKeys ?? [];
+  const keys = data?.authKeys ?? [];
   const labels = data?.labels ?? {};
 
   const filtered = useMemo(
     () =>
       keys.filter(
         (k) =>
-          (!userFilter || k.user?.id === userFilter) &&
-          pakMatchesState(k, stateFilter) &&
-          (!onlyEphemeral || k.ephemeral) &&
-          (!onlyTagged || (k.aclTags ?? []).length > 0),
+          (!ownerFilter || (ownerFilter === "tags" ? !k.owner.user : k.owner.user?.id === ownerFilter)) &&
+          matchesState(k.state, stateFilter) &&
+          (!onlyEphemeral || k.ephemeral),
       ),
-    [keys, userFilter, stateFilter, onlyEphemeral, onlyTagged],
+    [keys, ownerFilter, stateFilter, onlyEphemeral],
   );
 
   return (
     <>
       <div className="mb-4 flex flex-wrap items-center gap-3">
-        <Select value={userFilter} onChange={(e) => setUserFilter(e.target.value)}>
-          <option value="">All users</option>
+        <Select value={ownerFilter} onChange={(e) => setOwnerFilter(e.target.value)}>
+          <option value="">All owners</option>
+          <option value="tags">Keys for tags</option>
           {(users ?? []).map((u) => (
             <option key={u.id} value={u.id}>
               {userLabel(u)}
             </option>
           ))}
         </Select>
-        <Select value={stateFilter} onChange={(e) => setStateFilter(e.target.value as PakState)}>
+        <Select value={stateFilter} onChange={(e) => setStateFilter(e.target.value as StateFilter)}>
           <option value="all">All states</option>
-          <option value="active">active</option>
+          <option value="valid">valid</option>
           <option value="used">used</option>
           <option value="expired">expired</option>
+          <option value="revoked">revoked</option>
         </Select>
         <Checkbox
           checked={onlyEphemeral}
           onChange={(e) => setOnlyEphemeral(e.target.checked)}
           label="ephemeral"
-        />
-        <Checkbox
-          checked={onlyTagged}
-          onChange={(e) => setOnlyTagged(e.target.checked)}
-          label="tagged"
         />
         <div className="ml-auto">
           <Button variant="primary" onClick={() => setModal({ kind: "create" })}>
@@ -153,9 +167,9 @@ function PreAuthKeysTab() {
       </div>
 
       {isLoading ? (
-        <p className="text-sm text-slate-500">Loading pre-auth keys…</p>
+        <p className="text-sm text-slate-500">Loading auth keys…</p>
       ) : keys.length === 0 ? (
-        <EmptyState title="No pre-auth keys">
+        <EmptyState title="No auth keys">
           <p>Create one to register devices without interactive login.</p>
         </EmptyState>
       ) : (
@@ -164,11 +178,11 @@ function PreAuthKeysTab() {
             head={
               <>
                 <Th>Key</Th>
-                <Th>User</Th>
+                <Th>Owner</Th>
                 <Th>Flags</Th>
-                <Th>Tags</Th>
+                <Th>State</Th>
                 <Th>Created</Th>
-                <Th>Expiration</Th>
+                <Th>Expires</Th>
                 <Th className="w-10" />
               </>
             }
@@ -181,91 +195,65 @@ function PreAuthKeysTab() {
               </tr>
             ) : (
               filtered.map((k) => (
-                <PreAuthKeyRow
+                <AuthKeyRow
                   key={k.id}
-                  pak={k}
+                  authKey={k}
                   label={labels[k.id]}
-                  onEditLabel={() => setModal({ kind: "label", pak: k })}
-                  onAction={(kind) => setModal({ kind, pak: k })}
+                  onAction={(kind) => setModal({ kind, authKey: k })}
                 />
               ))
             )}
           </Table>
           <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
-            Key secrets are bcrypt-hashed by headscale since 0.28 — listings show only a prefix.
+            Headscale stores only a hash of each key, so listings show its prefix. A revoked, used or expired key
+            stays listed until headscale removes it.
           </p>
         </>
       )}
 
       {modal?.kind === "create" && (
-        <CreatePreAuthKeyModal
+        <CreateAuthKeyModal
           publicServerUrl={meta?.publicServerUrl ?? ""}
+          deviceApproval={meta?.capabilities.deviceApproval ?? false}
           onClose={() => setModal(null)}
         />
       )}
       {modal?.kind === "label" && (
         <EditLabelModal
-          pak={modal.pak}
-          currentLabel={labels[modal.pak.id] ?? ""}
+          authKey={modal.authKey}
+          currentLabel={labels[modal.authKey.id] ?? ""}
           onClose={() => setModal(null)}
         />
       )}
-      {modal?.kind === "expire" && (
+      {modal?.kind === "revoke" && (
         <ConfirmDialog
-          title="Expire pre-auth key?"
-          confirmLabel="Expire key"
-          busy={expire.isPending}
-          cli={`headscale preauthkeys expire --id ${modal.pak.id}`}
+          title="Revoke auth key?"
+          danger
+          confirmLabel="Revoke key"
+          busy={revoke.isPending}
+          cli={`headscale auth keys delete ${modal.authKey.id}`}
           message={
             <div className="space-y-2">
               <p>
-                Key <Code>{modal.pak.key ?? modal.pak.id}</Code> stops accepting new registrations
-                immediately.
+                Key <Code>{authKeyName(modal.authKey)}</Code> stops accepting registrations immediately. This cannot
+                be undone.
               </p>
               <p className="text-xs text-slate-500">
-                Expiring a reusable key stops future joins but does not disconnect nodes that
-                already used it.
+                Nodes that already joined with it stay. The key remains listed as revoked until headscale removes
+                its record.
               </p>
             </div>
           }
           onCancel={() => setModal(null)}
           onConfirm={() =>
-            expire.mutate(
-              { id: modal.pak.id },
+            revoke.mutate(
+              { id: modal.authKey.id },
               {
                 onSuccess: () => {
-                  toast.success("Pre-auth key expired");
+                  toast.success("Auth key revoked");
                   setModal(null);
                 },
-                onError: (e) => toast.error("Expire failed", errorText(e)),
-              },
-            )
-          }
-        />
-      )}
-      {modal?.kind === "delete" && (
-        <ConfirmDialog
-          title="Delete pre-auth key?"
-          danger
-          confirmLabel="Delete key"
-          busy={deleteKey.isPending}
-          cli={`headscale preauthkeys delete --id ${modal.pak.id}`}
-          message={
-            <p>
-              Key <Code>{modal.pak.key ?? modal.pak.id}</Code> is removed from headscale
-              permanently. Nodes already registered with it are not affected.
-            </p>
-          }
-          onCancel={() => setModal(null)}
-          onConfirm={() =>
-            deleteKey.mutate(
-              { id: modal.pak.id },
-              {
-                onSuccess: () => {
-                  toast.success("Pre-auth key deleted");
-                  setModal(null);
-                },
-                onError: (e) => toast.error("Delete failed", errorText(e)),
+                onError: (e) => toast.error("Revoke failed", errorText(e)),
               },
             )
           }
@@ -275,78 +263,84 @@ function PreAuthKeysTab() {
   );
 }
 
-function PreAuthKeyRow({
-  pak: k,
+function AuthKeyRow({
+  authKey: k,
   label,
-  onEditLabel,
   onAction,
 }: {
-  pak: PreAuthKey;
+  authKey: AuthKey;
   label?: string;
-  onEditLabel: () => void;
-  onAction: (kind: "expire" | "delete") => void;
+  onAction: (kind: "label" | "revoke") => void;
 }) {
+  const works = k.state === "valid";
   return (
     <tr className="hover:bg-slate-50 dark:hover:bg-slate-800/50">
       <Td>
-        <span className="flex items-center gap-1">
-          <span className="font-mono text-xs">{k.key ?? "—"}</span>
-          <button
-            onClick={onEditLabel}
-            title="Edit label (visible only in this UI)"
-            className="rounded-sm px-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600 dark:hover:bg-slate-800 dark:hover:text-slate-300"
-          >
-            ✎
-          </button>
-        </span>
-        {label && <p className="mt-0.5 text-xs text-slate-400">{label}</p>}
-      </Td>
-      <Td>{userLabel(k.user)}</Td>
-      <Td>
-        <span className="flex flex-wrap gap-1">
-          {k.reusable && <Badge tone="blue">reusable</Badge>}
-          {k.ephemeral && <Badge tone="purple">ephemeral</Badge>}
-          {k.used && <Badge tone="gray">used</Badge>}
-          {!k.reusable && !k.ephemeral && !k.used && (
-            <span className="text-xs text-slate-400">single-use</span>
-          )}
-        </span>
+        <span className={`font-mono text-xs ${works ? "" : "text-slate-400"}`}>{authKeyName(k)}</span>
+        {k.description && <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">{k.description}</p>}
+        {label && (
+          <p className="mt-0.5 text-xs text-slate-400" title="Note stored by Head-Control, visible only in this UI">
+            ✎ {label}
+          </p>
+        )}
       </Td>
       <Td>
-        {(k.aclTags ?? []).length > 0 ? (
+        {k.owner.user ? (
+          userLabel(k.owner.user)
+        ) : (
           <span className="flex flex-wrap gap-1">
-            {(k.aclTags ?? []).map((t) => (
+            {k.owner.tags.map((t) => (
               <Badge key={t} tone="purple">
                 {t}
               </Badge>
             ))}
           </span>
-        ) : (
-          <span className="text-xs text-slate-400">—</span>
         )}
       </Td>
       <Td>
-        <span className="text-xs text-slate-500">{relativeTime(k.createdAt)}</span>
+        <span className="flex flex-wrap gap-1">
+          {k.reusable && <Badge tone="blue">reusable</Badge>}
+          {k.ephemeral && <Badge tone="purple">ephemeral</Badge>}
+          {k.preapproved && (
+            <Badge tone="green" title="A device that joins with this key skips device approval">
+              preapproved
+            </Badge>
+          )}
+          {!k.reusable && !k.ephemeral && !k.preapproved && (
+            <span className="text-xs text-slate-400">single-use</span>
+          )}
+        </span>
+      </Td>
+      <Td>
+        <StateBadge state={k.state} />
+        {k.reusable && k.used && works && (
+          <span className="block text-[11px] text-slate-400" title={absoluteTime(k.firstUsed)}>
+            first used {relativeTime(k.firstUsed)}
+          </span>
+        )}
+        {!works && <RemovalNote removal={k.removal} />}
+      </Td>
+      <Td>
+        <span className="text-xs text-slate-500">{relativeTime(k.created)}</span>
       </Td>
       <Td>
         <span className="flex items-center gap-1.5">
-          <span className="text-xs text-slate-500">
-            {k.expiration ? relativeTime(k.expiration) : "never"}
+          <span className="text-xs text-slate-500" title={absoluteTime(k.expiry)}>
+            {k.expiry ? relativeTime(k.expiry) : "never"}
           </span>
-          {isExpired(k.expiration) && <Badge tone="red">expired</Badge>}
-          {!isExpired(k.expiration) && expiresWithin(k.expiration, 3 * DAY) && (
-            <Badge tone="yellow">expires soon</Badge>
-          )}
+          {works && expiresWithin(k.expiry, 3 * DAY) && <Badge tone="yellow">expires soon</Badge>}
         </span>
       </Td>
       <Td>
         <RowMenu
           width="w-36"
           items={
-            [
-              ["expire", "Expire…"],
-              ["delete", "Delete…"],
-            ] as const
+            works
+              ? ([
+                  ["label", "Edit note"],
+                  ["revoke", "Revoke…"],
+                ] as const)
+              : ([["label", "Edit note"]] as const)
           }
           onSelect={onAction}
         />
@@ -356,11 +350,11 @@ function PreAuthKeyRow({
 }
 
 function EditLabelModal({
-  pak,
+  authKey,
   currentLabel,
   onClose,
 }: {
-  pak: PreAuthKey;
+  authKey: AuthKey;
   currentLabel: string;
   onClose: () => void;
 }) {
@@ -368,17 +362,17 @@ function EditLabelModal({
   const setLabelMut = useSetKeyLabel();
   const toast = useToast();
   return (
-    <Modal title="Edit key label" onClose={onClose}>
+    <Modal title="Edit key note" onClose={onClose}>
       <div className="space-y-3">
         <CapabilityNotice level="ui-local">
-          Labels are stored by Head-Control and visible only in this UI — headscale has no key
-          labels.
+          Notes are stored by Head-Control and visible only in this UI. A key's description lives in headscale and
+          cannot be changed after the key was created — a note can.
         </CapabilityNotice>
-        <Field label={<>Label for <Code>{pak.key ?? pak.id}</Code></>}>
+        <Field label={<>Note for <Code>{authKeyName(authKey)}</Code></>}>
           <Input
             value={label}
             onChange={(e) => setLabel(e.target.value)}
-            placeholder="e.g. CI runner key"
+            placeholder="e.g. rotate before the audit"
             autoFocus
           />
         </Field>
@@ -389,18 +383,18 @@ function EditLabelModal({
             loading={setLabelMut.isPending}
             onClick={() =>
               setLabelMut.mutate(
-                { id: pak.id, label: label.trim() },
+                { id: authKey.id, label: label.trim() },
                 {
                   onSuccess: () => {
-                    toast.success("Label saved");
+                    toast.success("Note saved");
                     onClose();
                   },
-                  onError: (e) => toast.error("Label update failed", errorText(e)),
+                  onError: (e) => toast.error("Could not save the note", errorText(e)),
                 },
               )
             }
           >
-            Save label
+            Save note
           </Button>
         </div>
       </div>
@@ -408,28 +402,32 @@ function EditLabelModal({
   );
 }
 
-function CreatePreAuthKeyModal({
+function CreateAuthKeyModal({
   publicServerUrl,
+  deviceApproval,
   onClose,
 }: {
   publicServerUrl: string;
+  deviceApproval: boolean;
   onClose: () => void;
 }) {
   const { data: users } = useUsers();
+  const [ownerKind, setOwnerKind] = useState<"user" | "tags">("user");
   const [userId, setUserId] = useState("");
+  const [tags, setTags] = useState("");
   const [reusable, setReusable] = useState(false);
   const [ephemeral, setEphemeral] = useState(false);
+  const [preapproved, setPreapproved] = useState(false);
   const [hours, setHours] = useState(1);
-  const [tags, setTags] = useState("");
-  const [label, setLabel] = useState("");
+  const [description, setDescription] = useState("");
   const [secret, setSecret] = useState("");
-  const create = useCreatePreAuthKey();
+  const create = useCreateAuthKey();
   const toast = useToast();
 
   if (secret) {
     return (
       <SecretModal
-        title="Pre-auth key created"
+        title="Auth key created"
         secret={secret}
         extraCommand={{
           label: "Run on the device:",
@@ -440,19 +438,53 @@ function CreatePreAuthKeyModal({
     );
   }
 
+  const tagList = tags
+    .split(",")
+    .map((t) => t.trim())
+    .filter(Boolean);
+  const badTag = tagList.find((t) => !/^tag:[a-z0-9][a-z0-9-]*$/.test(t));
+  const ownerOk = ownerKind === "user" ? !!userId : tagList.length > 0 && !badTag;
+  const user = (users ?? []).find((u) => u.id === userId);
+  const cliOwner = ownerKind === "user" ? user?.name || "<user>" : tagList.join(",") || "<tags>";
+
   return (
-    <Modal title="Create pre-auth key" onClose={onClose}>
+    <Modal title="Create auth key" onClose={onClose}>
       <div className="space-y-3">
-        <Field label="User">
-          <Select value={userId} onChange={(e) => setUserId(e.target.value)}>
-            <option value="">Select a user…</option>
-            {(users ?? []).map((u) => (
-              <option key={u.id} value={u.id}>
-                {userLabel(u)}
-              </option>
-            ))}
-          </Select>
+        <Field label="Nodes that join with this key belong to">
+          <div className="flex gap-4">
+            <label className="flex cursor-pointer items-center gap-1.5 text-sm">
+              <input type="radio" checked={ownerKind === "user"} onChange={() => setOwnerKind("user")} />a user
+            </label>
+            <label className="flex cursor-pointer items-center gap-1.5 text-sm">
+              <input type="radio" checked={ownerKind === "tags"} onChange={() => setOwnerKind("tags")} />
+              tags
+            </label>
+          </div>
         </Field>
+        {ownerKind === "user" ? (
+          <Field label="User">
+            <Select value={userId} onChange={(e) => setUserId(e.target.value)}>
+              <option value="">Select a user…</option>
+              {(users ?? []).map((u) => (
+                <option key={u.id} value={u.id}>
+                  {userLabel(u)}
+                </option>
+              ))}
+            </Select>
+          </Field>
+        ) : (
+          <Field
+            label="Tags"
+            hint="Comma-separated, e.g. tag:server,tag:ci. Each tag must be in tagOwners of the policy. Tagged nodes belong to no user."
+          >
+            <Input value={tags} onChange={(e) => setTags(e.target.value)} placeholder="tag:server" autoFocus />
+          </Field>
+        )}
+        {ownerKind === "tags" && badTag && (
+          <p className="text-xs text-red-600">
+            <Code>{badTag}</Code> is not a tag: tags start with <Code>tag:</Code> and are lowercase.
+          </p>
+        )}
         <div className="flex flex-wrap gap-4">
           <Checkbox
             checked={reusable}
@@ -469,57 +501,70 @@ function CreatePreAuthKeyModal({
               </>
             }
           />
+          {deviceApproval && (
+            <Checkbox
+              checked={preapproved}
+              onChange={(e) => setPreapproved(e.target.checked)}
+              label={
+                <>
+                  Preapproved{" "}
+                  <span className="text-xs text-slate-400">(devices skip device approval)</span>
+                </>
+              }
+            />
+          )}
         </div>
-        <Field label="Expires in">
+        <Field label="Expires in" hint="Headscale requires an expiry for every key.">
           <Select value={hours} onChange={(e) => setHours(Number(e.target.value))}>
             <option value={1}>1 hour (headscale default)</option>
             <option value={8}>8 hours</option>
             <option value={24}>24 hours</option>
             <option value={24 * 7}>7 days</option>
             <option value={24 * 90}>90 days</option>
+            <option value={24 * 365}>1 year</option>
           </Select>
         </Field>
         <Field
-          label="ACL tags (optional)"
-          hint="Comma-separated, e.g. tag:server,tag:ci — the node registers as tag-owned and never expires."
-        >
-          <Input value={tags} onChange={(e) => setTags(e.target.value)} placeholder="tag:server" />
-        </Field>
-        <Field
-          label="Label (optional)"
-          hint="Stored by Head-Control — visible only in this UI, not in headscale."
+          label="Description (optional)"
+          hint={`What the key is for. Stored in headscale, shown by its CLI too; at most ${MAX_DESCRIPTION} characters and fixed once the key exists.`}
         >
           <Input
-            value={label}
-            onChange={(e) => setLabel(e.target.value)}
-            placeholder="e.g. CI runner key"
+            value={description}
+            maxLength={MAX_DESCRIPTION}
+            onChange={(e) => setDescription(e.target.value)}
+            placeholder="e.g. CI runners"
           />
         </Field>
         <div className="flex justify-end gap-2">
           <Button onClick={onClose}>Cancel</Button>
           <Button
             variant="primary"
-            disabled={!userId}
+            disabled={!ownerOk}
             loading={create.isPending}
             onClick={() =>
               create.mutate(
                 {
-                  user: userId,
+                  ...(ownerKind === "user" ? { userId } : { tags: tagList }),
+                  description: description.trim() || undefined,
                   reusable,
                   ephemeral,
-                  expiration: new Date(Date.now() + hours * 3600_000).toISOString(),
-                  aclTags: tags
-                    .split(",")
-                    .map((t) => t.trim())
-                    .filter(Boolean),
-                  label: label.trim() || undefined,
+                  preapproved: deviceApproval && preapproved,
+                  expiry: new Date(Date.now() + hours * 3600_000).toISOString(),
                 },
                 {
                   onSuccess: (res) => {
-                    toast.success("Pre-auth key created");
-                    setSecret(res.preAuthKey.key ?? "");
+                    toast.success("Auth key created");
+                    setSecret(res.authKey.key ?? "");
                   },
-                  onError: (e) => toast.error("Key creation failed", errorText(e)),
+                  onError: (e) => {
+                    const refused = e instanceof ApiError && e.code === "tags_not_permitted";
+                    toast.error(
+                      "Key creation failed",
+                      refused
+                        ? `The policy does not define ${((e.details?.tags as string[] | undefined) ?? tagList).join(", ")} in tagOwners. Add it there first.`
+                        : errorText(e),
+                    );
+                  },
                 },
               )
             }
@@ -528,7 +573,7 @@ function CreatePreAuthKeyModal({
           </Button>
         </div>
         <CliHint
-          command={`headscale preauthkeys create --user ${userId || "<user-id>"} --expiration ${hours}h${reusable ? " --reusable" : ""}${ephemeral ? " --ephemeral" : ""}`}
+          command={`headscale auth keys create ${cliOwner} --expiry ${hours}h${reusable ? " --reusable" : ""}${ephemeral ? " --ephemeral" : ""}${deviceApproval && preapproved ? " --preapproved" : ""}`}
         />
       </div>
     </Modal>
@@ -539,54 +584,34 @@ function CreatePreAuthKeyModal({
 
 type ApiKeyModal =
   | { kind: "create" }
-  | { kind: "expire"; key: ApiKey }
-  | { kind: "expire-lockout"; key: ApiKey }
-  | { kind: "delete"; key: ApiKey }
-  | { kind: "delete-lockout"; key: ApiKey }
+  | { kind: "revoke"; key: ApiKey }
+  | { kind: "revoke-lockout"; key: ApiKey }
   | null;
 
 function ApiKeysTab() {
   const { data, isLoading } = useApiKeys();
   const [modal, setModal] = useState<ApiKeyModal>(null);
-  const expire = useExpireApiKey();
-  const deleteKey = useDeleteApiKey();
+  const revoke = useRevokeApiKey();
   const toast = useToast();
 
   const keys = data?.apiKeys ?? [];
-  const uiPrefix = data?.uiApiKeyPrefix ?? "";
+  // The key in use is recognised by the ID headscale reports for it.
+  const uiKeyId = data?.uiApiKeyId ?? "";
 
-  const doExpire = (key: ApiKey, confirmSelfLockout: boolean) =>
-    expire.mutate(
-      { prefix: key.prefix, confirmSelfLockout: confirmSelfLockout || undefined },
+  const doRevoke = (key: ApiKey, confirmSelfLockout: boolean) =>
+    revoke.mutate(
+      { id: key.id, confirmSelfLockout: confirmSelfLockout || undefined },
       {
         onSuccess: () => {
-          toast.success(`Expired ${key.prefix}`);
+          toast.success(`Revoked ${key.prefix}`);
           setModal(null);
         },
         onError: (e) => {
           if (e instanceof ApiError && e.status === 409 && e.code === "self_lockout") {
-            setModal({ kind: "expire-lockout", key });
+            setModal({ kind: "revoke-lockout", key });
             return;
           }
-          toast.error("Expire failed", errorText(e));
-        },
-      },
-    );
-
-  const doDelete = (key: ApiKey, confirmSelfLockout: boolean) =>
-    deleteKey.mutate(
-      { prefix: key.prefix, confirmSelfLockout: confirmSelfLockout || undefined },
-      {
-        onSuccess: () => {
-          toast.success(`Deleted ${key.prefix}`);
-          setModal(null);
-        },
-        onError: (e) => {
-          if (e instanceof ApiError && e.status === 409 && e.code === "self_lockout") {
-            setModal({ kind: "delete-lockout", key });
-            return;
-          }
-          toast.error("Delete failed", errorText(e));
+          toast.error("Revoke failed", errorText(e));
         },
       },
     );
@@ -613,55 +638,60 @@ function ApiKeysTab() {
           head={
             <>
               <Th>Prefix</Th>
+              <Th>State</Th>
               <Th>Created</Th>
-              <Th>Expiration</Th>
+              <Th>Expires</Th>
               <Th>Last seen</Th>
-              <Th className="w-40" />
+              <Th className="w-24" />
             </>
           }
         >
-          {keys.map((k) => (
-            <tr key={k.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/50">
-              <Td>
-                <span className="flex items-center gap-1.5">
-                  <span className="font-mono text-xs">{k.prefix}</span>
-                  <CopyButton text={k.prefix} />
-                  {k.prefix === uiPrefix && <Badge tone="blue">used by this UI</Badge>}
-                </span>
-              </Td>
-              <Td>
-                <span className="text-xs text-slate-500">{relativeTime(k.createdAt)}</span>
-              </Td>
-              <Td>
-                <span className="flex items-center gap-1.5">
-                  <span className="text-xs text-slate-500">
-                    {k.expiration ? relativeTime(k.expiration) : "never"}
+          {keys.map((k) => {
+            const works = k.state === "valid";
+            return (
+              <tr key={k.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/50">
+                <Td>
+                  <span className="flex items-center gap-1.5">
+                    <span className={`font-mono text-xs ${works ? "" : "text-slate-400"}`}>{k.prefix}</span>
+                    <CopyButton text={k.prefix} />
+                    {k.id === uiKeyId && <Badge tone="blue">used by this UI</Badge>}
                   </span>
-                  {isExpired(k.expiration) && <Badge tone="red">expired</Badge>}
-                  {!isExpired(k.expiration) && expiresWithin(k.expiration, 14 * DAY) && (
-                    <Badge tone="yellow">expires soon</Badge>
+                  {k.owner && <span className="block text-xs text-slate-400">owner: {ownerLabel(k.owner)}</span>}
+                </Td>
+                <Td>
+                  <StateBadge state={k.state} />
+                  {!works && <RemovalNote removal={k.removal} />}
+                </Td>
+                <Td>
+                  <span className="text-xs text-slate-500">{relativeTime(k.created)}</span>
+                </Td>
+                <Td>
+                  <span className="flex items-center gap-1.5">
+                    <span className="text-xs text-slate-500" title={absoluteTime(k.expiry)}>
+                      {k.expiry ? relativeTime(k.expiry) : "never"}
+                    </span>
+                    {works && expiresWithin(k.expiry, 14 * DAY) && <Badge tone="yellow">expires soon</Badge>}
+                  </span>
+                </Td>
+                <Td>
+                  <span className="text-xs text-slate-500">{relativeTime(k.lastSeen)}</span>
+                </Td>
+                <Td>
+                  {works && (
+                    <span className="flex justify-end">
+                      <Button
+                        variant="ghost"
+                        className="text-red-600 dark:text-red-400"
+                        onClick={() => setModal({ kind: "revoke", key: k })}
+                      >
+                        Revoke
+                      </Button>
+                    </span>
                   )}
-                </span>
-              </Td>
-              <Td>
-                <span className="text-xs text-slate-500">{relativeTime(k.lastSeen)}</span>
-              </Td>
-              <Td>
-                <span className="flex justify-end gap-1">
-                  <Button variant="ghost" onClick={() => setModal({ kind: "expire", key: k })}>
-                    Expire
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    className="text-red-600 dark:text-red-400"
-                    onClick={() => setModal({ kind: "delete", key: k })}
-                  >
-                    Delete
-                  </Button>
-                </span>
-              </Td>
-            </tr>
-          ))}
+                </Td>
+              </tr>
+            );
+          })}
         </Table>
       )}
 
@@ -677,45 +707,47 @@ function ApiKeysTab() {
             Update every consumer with the new secret.
             <div className="mt-1.5 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-200">
               Rotating the key this UI uses? Update <Code>HEADSCALE_API_KEY</Code> in the container
-              environment and restart Head-Control <strong>before</strong> step 3 — expiring the old
+              environment and restart Head-Control <strong>before</strong> step 3 — revoking the old
               key first locks the UI out.
             </div>
           </li>
-          <li>Expire the old key from the table above.</li>
+          <li>Revoke the old key from the table above.</li>
         </ol>
         <div className="mt-4">
           <CapabilityNotice level="impossible">
-            Headscale 0.29 API keys have no scopes — every key has full access. Scoped OAuth
-            clients arrive in headscale 0.30.
+            API keys have no scopes — every key has full access. Headscale 0.30 adds scoped OAuth clients for
+            limited access; managing them here is planned for the next Head-Control pre-release. Until then use{" "}
+            <Code>headscale api oauth-clients</Code>.
           </CapabilityNotice>
         </div>
       </Card>
 
       {modal?.kind === "create" && <CreateApiKeyModal onClose={() => setModal(null)} />}
-      {modal?.kind === "expire" && (
+      {modal?.kind === "revoke" && (
         <ConfirmDialog
-          title={`Expire ${modal.key.prefix}?`}
-          confirmLabel="Expire key"
-          busy={expire.isPending}
-          cli={`headscale apikeys expire --prefix ${modal.key.prefix}`}
+          title={`Revoke ${modal.key.prefix}?`}
+          danger
+          confirmLabel="Revoke key"
+          busy={revoke.isPending}
+          cli={`headscale api keys delete ${modal.key.id}`}
           message={
             <p>
-              The key stops authenticating immediately. Any automation still using it will start
-              failing.
+              Headscale refuses the key from its next request on, and this cannot be undone. Any automation still
+              using it will start failing. The key stays listed as revoked until headscale removes its record.
             </p>
           }
           onCancel={() => setModal(null)}
-          onConfirm={() => doExpire(modal.key, false)}
+          onConfirm={() => doRevoke(modal.key, false)}
         />
       )}
-      {modal?.kind === "expire-lockout" && (
+      {modal?.kind === "revoke-lockout" && (
         <ConfirmDialog
-          title="Expire the UI's own key?"
+          title="Revoke the UI's own key?"
           danger
-          confirmLabel="Expire anyway"
+          confirmLabel="Revoke anyway"
           typeToConfirm={modal.key.prefix}
-          busy={expire.isPending}
-          cli={`headscale apikeys expire --prefix ${modal.key.prefix}`}
+          busy={revoke.isPending}
+          cli={`headscale api keys delete ${modal.key.id}`}
           message={
             <p>
               This is the key <strong>Head-Control itself</strong> uses to talk to headscale — the
@@ -724,42 +756,7 @@ function ApiKeysTab() {
             </p>
           }
           onCancel={() => setModal(null)}
-          onConfirm={() => doExpire(modal.key, true)}
-        />
-      )}
-      {modal?.kind === "delete" && (
-        <ConfirmDialog
-          title={`Delete ${modal.key.prefix}?`}
-          danger
-          confirmLabel="Delete key"
-          busy={deleteKey.isPending}
-          cli={`headscale apikeys delete --prefix ${modal.key.prefix}`}
-          message={
-            <p>
-              The key is removed from headscale permanently and stops authenticating immediately.
-            </p>
-          }
-          onCancel={() => setModal(null)}
-          onConfirm={() => doDelete(modal.key, false)}
-        />
-      )}
-      {modal?.kind === "delete-lockout" && (
-        <ConfirmDialog
-          title="Delete the UI's own key?"
-          danger
-          confirmLabel="Delete anyway"
-          typeToConfirm={modal.key.prefix}
-          busy={deleteKey.isPending}
-          cli={`headscale apikeys delete --prefix ${modal.key.prefix}`}
-          message={
-            <p>
-              This is the key <strong>Head-Control itself</strong> uses to talk to headscale — the
-              UI will break until <Code>HEADSCALE_API_KEY</Code> is updated and the container
-              restarts.
-            </p>
-          }
-          onCancel={() => setModal(null)}
-          onConfirm={() => doDelete(modal.key, true)}
+          onConfirm={() => doRevoke(modal.key, true)}
         />
       )}
     </>
@@ -784,7 +781,7 @@ function CreateApiKeyModal({ onClose }: { onClose: () => void }) {
     );
   }
 
-  const expiration =
+  const expiry =
     preset === "custom"
       ? customAt
         ? new Date(customAt).toISOString()
@@ -794,7 +791,7 @@ function CreateApiKeyModal({ onClose }: { onClose: () => void }) {
   return (
     <Modal title="Create API key" onClose={onClose}>
       <div className="space-y-3">
-        <Field label="Expires in">
+        <Field label="Expires in" hint="Headscale requires an expiry for every key.">
           <Select value={preset} onChange={(e) => setPreset(e.target.value)} className="w-full">
             <option value="30">30 days</option>
             <option value="90">90 days (headscale default)</option>
@@ -803,7 +800,7 @@ function CreateApiKeyModal({ onClose }: { onClose: () => void }) {
           </Select>
         </Field>
         {preset === "custom" && (
-          <Field label="Expiration date">
+          <Field label="Expiry date">
             <Input
               type="datetime-local"
               value={customAt}
@@ -820,11 +817,11 @@ function CreateApiKeyModal({ onClose }: { onClose: () => void }) {
             loading={create.isPending}
             onClick={() =>
               create.mutate(
-                { expiration },
+                { expiry },
                 {
                   onSuccess: (res) => {
                     toast.success("API key created");
-                    setSecret(res.apiKey);
+                    setSecret(res.apiKey.key ?? "");
                   },
                   onError: (e) => toast.error("Key creation failed", errorText(e)),
                 },
@@ -835,7 +832,7 @@ function CreateApiKeyModal({ onClose }: { onClose: () => void }) {
           </Button>
         </div>
         <CliHint
-          command={`headscale apikeys create --expiration ${preset === "custom" ? "<duration>" : `${preset}d`}`}
+          command={`headscale api keys create --expiry ${preset === "custom" ? "<date or duration>" : `${preset}d`}`}
         />
       </div>
     </Modal>

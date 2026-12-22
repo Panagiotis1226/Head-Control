@@ -1,6 +1,6 @@
-// Routes: tailnet-wide view of exit nodes and subnet routes. Headscale
-// removed the standalone routes API in 0.26, so route state is aggregated
-// client-side from every node's available/approved/serving route lists.
+// Routes: tailnet-wide view of exit nodes and subnet routes. Headscale has
+// no standalone routes API, so route state is aggregated client-side from
+// every node's advertised / enabled (approved) / serving route lists.
 
 import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
@@ -31,7 +31,7 @@ const HA_HINT =
   "Automatic failover; headscale actively health-probes HA subnet routers (node.routes.ha.* config)";
 
 function nodeName(n: Node): string {
-  return n.givenName || n.name || `node ${n.id}`;
+  return n.name || n.hostname || `node ${n.id}`;
 }
 
 // ---- autoApprovers cross-reference (tolerant HuJSON parse) ----
@@ -82,7 +82,7 @@ function useRouteAction(
         id: node.id,
         approve: action === "approve" ? routes : [],
         revoke: action === "revoke" ? routes : [],
-        expectedApproved: node.approvedRoutes ?? [],
+        revision: node.revision,
       },
       {
         onSuccess: () =>
@@ -91,7 +91,10 @@ function useRouteAction(
           ),
         onError: (e) => {
           if (e instanceof ApiError && e.status === 409) {
-            toast.error("Routes changed elsewhere — refresh and retry");
+            toast.error(
+              "This machine changed since the page loaded",
+              "Nothing was written. The list is refreshed — check it and try again.",
+            );
             return;
           }
           toast.error("Route update failed", errorText(e));
@@ -145,7 +148,7 @@ function SmallRouteAction({
 }
 
 function Owner({ n }: { n: Node }) {
-  const tags = n.tags ?? [];
+  const tags = n.owner.tags;
   if (tags.length > 0) {
     return (
       <span className="flex flex-wrap gap-1">
@@ -157,7 +160,7 @@ function Owner({ n }: { n: Node }) {
       </span>
     );
   }
-  return <span className="text-xs text-slate-500 dark:text-slate-400">{userLabel(n.user)}</span>;
+  return <span className="text-xs text-slate-500 dark:text-slate-400">{userLabel(n.owner.user)}</span>;
 }
 
 // ---- page ----
@@ -210,13 +213,13 @@ export function RoutesPage() {
           text: `${nodeName(n)} — approved but no longer advertised: ${stale.join(", ")}`,
         });
       }
-      if (!n.online && (n.subnetRoutes ?? []).length > 0) {
+      if (!n.connectedToControl && (n.servingRoutes ?? []).length > 0) {
         items.push({
           key: `${n.id}:offline`,
           node: n,
           tone: "red",
           label: "offline",
-          text: `${nodeName(n)} is offline but approved to serve ${(n.subnetRoutes ?? []).join(", ")} — clients using these routes lose connectivity`,
+          text: `${nodeName(n)} is offline but approved to serve ${(n.servingRoutes ?? []).join(", ")} — clients using these routes lose connectivity`,
         });
       }
     }
@@ -239,7 +242,7 @@ export function RoutesPage() {
           node: n,
           advertised: r.advertised.includes(p),
           approved: r.approved.includes(p),
-          serving: (n.subnetRoutes ?? []).includes(p),
+          serving: (n.servingRoutes ?? []).includes(p),
         };
         const list = map.get(p);
         if (list) list.push(entry);
@@ -262,8 +265,8 @@ export function RoutesPage() {
 
       <div className="mb-4">
         <CapabilityNotice level="impossible">
-          The standalone routes API was removed in headscale 0.26; route state lives on each node
-          and is aggregated here client-side.
+          Headscale has no standalone routes list; route state lives on each node and is aggregated here
+          client-side.
         </CapabilityNotice>
       </div>
 
@@ -303,7 +306,7 @@ export function RoutesPage() {
                     return (
                       <li key={n.id} className="flex flex-wrap items-center justify-between gap-3 py-2 first:pt-0 last:pb-0">
                         <span className="flex min-w-0 items-center gap-2">
-                          <OnlineDot online={n.online} />
+                          <OnlineDot online={n.connectedToControl} />
                           <span className="text-sm font-medium text-slate-900 dark:text-slate-100">
                             {nodeName(n)}
                           </span>
@@ -382,7 +385,7 @@ export function RoutesPage() {
                               key={a.node.id}
                               className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 py-1 pl-2.5 pr-1.5 text-xs text-slate-700 dark:border-slate-700 dark:text-slate-300"
                             >
-                              <OnlineDot online={a.node.online} />
+                              <OnlineDot online={a.node.connectedToControl} />
                               <span className="font-medium">{nodeName(a.node)}</span>
                               {a.serving ? (
                                 <Badge tone="green">serving</Badge>

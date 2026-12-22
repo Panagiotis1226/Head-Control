@@ -10,6 +10,7 @@ import {
   isIpOrCidr,
   referencesOf,
   userSelectors,
+  TAG_OWNER_AUTOGROUPS,
   validateSelector,
   type ChangeSummary,
   type Draft,
@@ -281,13 +282,30 @@ export function TagOwnersTab({ draft, ctx, summary, writable, dispatch }: TabPro
         .sort()
         .map((g) => ({ value: g, kind: "group" as const, hint: `${draft.groups[g].length} members` })),
       ...ctx.users.flatMap((u) => userSelectors(u).map((s, i) => ({ value: s, kind: "user" as const, hint: i === 0 ? u.displayName || u.email || undefined : "email" }))),
+      // Headscale 0.30: a tag may be owned by other tags, and by every
+      // user-owned or every tagged device.
+      ...Object.keys(draft.tagOwners)
+        .sort()
+        .map((t) => ({ value: t, kind: "tag" as const, hint: "devices with this tag may assign it" })),
+      { value: "autogroup:member", kind: "autogroup" as const, hint: "every user" },
+      { value: "autogroup:tagged", kind: "autogroup" as const, hint: "every tagged device" },
     ],
-    [draft.groups, ctx.users],
+    [draft.groups, draft.tagOwners, ctx.users],
   );
   const validateOwner = (raw: string): Issue | null => {
     const s = raw.trim();
     if (!s || /\s/.test(s)) return { level: "error", text: "owners cannot be empty or contain spaces" };
-    if (!s.startsWith("group:") && !s.includes("@")) return { level: "error", text: "owners are groups (group:…) or users (name@)" };
+    if (s.startsWith("autogroup:")) {
+      return TAG_OWNER_AUTOGROUPS.includes(s)
+        ? null
+        : { level: "error", text: `only ${TAG_OWNER_AUTOGROUPS.join(" and ")} can own a tag` };
+    }
+    if (s.startsWith("tag:")) {
+      return s in draft.tagOwners ? null : { level: "warn", text: `${s} is not declared in Tag owners` };
+    }
+    if (!s.startsWith("group:") && !s.includes("@")) {
+      return { level: "error", text: "owners are users (name@), groups (group:…), tags (tag:…), autogroup:member or autogroup:tagged" };
+    }
     return validateSelector(s, "src", ctx);
   };
 

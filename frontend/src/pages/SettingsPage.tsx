@@ -1,5 +1,5 @@
 // Settings: server status + integrations, audit log with export, and the
-// advanced tools (backfill IPs, debug node, legacy-register toggle, purge).
+// advanced tools (backfill IPs, debug node, purge).
 
 import { useState, type ReactNode } from "react";
 import {
@@ -9,7 +9,6 @@ import {
   useLogoutEverywhere,
   useMeta,
   usePurgeAudit,
-  useUsers,
 } from "../api/queries";
 import type { AuditEntry } from "../api/types";
 import { PageHeader } from "../components/Layout";
@@ -25,7 +24,6 @@ import {
   Badge,
   Button,
   Card,
-  Checkbox,
   EmptyState,
   Field,
   Input,
@@ -35,7 +33,7 @@ import {
   Th,
   useToast,
 } from "../components/ui";
-import { absoluteTime, durationWords, relativeTime, userLabel } from "../lib/format";
+import { absoluteTime, durationWords, relativeTime } from "../lib/format";
 
 type Tab = "server" | "audit" | "advanced";
 
@@ -109,8 +107,12 @@ function ServerTab() {
       )}
       <Card title="Headscale connection">
         <Row label="Status">
-          {hs.reachable && hs.apiKeyValid && hs.databaseOk ? (
-            <Badge tone="green">connected</Badge>
+          {hs.reachable && hs.apiKeyValid && hs.healthy && hs.databaseOk ? (
+            hs.warnings.length > 0 ? (
+              <Badge tone="yellow">connected, with warnings</Badge>
+            ) : (
+              <Badge tone="green">connected</Badge>
+            )
           ) : (
             <Badge tone="red">degraded</Badge>
           )}
@@ -138,16 +140,35 @@ function ServerTab() {
           )}
         </Row>
         <Row label="Database connectivity">{hs.databaseOk ? "ok" : <Badge tone="red">failing</Badge>}</Row>
-        <Row label="API key">
+        <Row label="API key" hint={hs.keyExpiry ? `expires ${absoluteTime(hs.keyExpiry)}` : undefined}>
           {hs.apiKeyValid ? "valid" : <Badge tone="red">rejected</Badge>}
           {m.uiApiKeyPrefix && (
             <span className="ml-2 font-mono text-xs text-slate-400">prefix {m.uiApiKeyPrefix}</span>
+          )}
+        </Row>
+        <Row label="Device approval" hint="node.device_approval in headscale's configuration">
+          {hs.deviceApproval ? (
+            <Badge tone="blue">on — new devices wait for an admin</Badge>
+          ) : (
+            <Badge tone="gray">off</Badge>
           )}
         </Row>
         <Row label="API latency">{hs.latencyMs} ms</Row>
         <Row label="Last checked">{relativeTime(hs.checkedAt)}</Row>
         {hs.lastError && (
           <p className="mt-2 text-xs text-red-600 dark:text-red-400">{hs.lastError}</p>
+        )}
+        {hs.warnings.length > 0 && (
+          <ul className="mt-3 space-y-1.5 border-t border-slate-100 pt-3 dark:border-slate-800">
+            {hs.warnings.map((w) => (
+              <li key={w.code} className="flex items-start gap-2 text-sm">
+                <Badge tone="yellow">headscale warning</Badge>
+                <span className="min-w-0 text-slate-700 dark:text-slate-300">
+                  {w.message} <span className="font-mono text-[11px] text-slate-400">{w.code}</span>
+                </span>
+              </li>
+            ))}
+          </ul>
         )}
       </Card>
 
@@ -166,24 +187,10 @@ function ServerTab() {
                 : "not configured"}
           </Badge>
         </Row>
-        <Row label="Config display" hint="HEADSCALE_CONFIG_PATH — read-only config.yaml mount">
-          <Badge tone={m.capabilities.configView ? "green" : "gray"}>
-            {m.capabilities.configView ? "mounted" : "not configured"}
-          </Badge>
-        </Row>
-        <Row label="Docker reload" hint="DOCKER_SOCK — SIGHUP after file-mode policy saves">
-          {m.capabilities.docker ? (
-            m.docker?.reachable ? (
-              <Badge tone="green">connected → {m.docker.containerName}</Badge>
-            ) : (
-              <Badge tone="red" title={m.docker?.error}>
-                configured, unreachable
-              </Badge>
-            )
-          ) : (
-            <Badge tone="gray">not configured</Badge>
-          )}
-        </Row>
+        <p className="mt-2 text-xs text-slate-400">
+          Headscale's configuration and its policy reload are reached through its API. The{" "}
+          <Code>config.yaml</Code> mount and the Docker socket that Head-Control 0.2 used are no longer needed.
+        </p>
       </Card>
 
       <SessionsCard limits={m.session} />
@@ -192,8 +199,8 @@ function ServerTab() {
         <Row label="Head-Control version">{m.version}</Row>
         <Row label="Base path">{m.basePath || "/"}</Row>
         <p className="mt-2 text-xs text-slate-400">
-          Targets headscale v0.29.x (tested against v0.29.8). Headscale 0.30 changes the API (gRPC
-          removal, new error format) and will need the next Head-Control release.
+          Built for headscale 0.30 and its API <Code>/api/headscale/v0</Code>; this is a pre-release that follows
+          headscale's own pre-releases. For headscale 0.29, use Head-Control 0.2.x.
         </p>
       </Card>
     </div>
@@ -280,7 +287,7 @@ function AuditTab() {
       <div className="flex flex-wrap items-center gap-2">
         <Select value={action} onChange={(e) => setAction(e.target.value)}>
           <option value="">All actions</option>
-          {["user.", "node.", "preauthkey.", "apikey.", "policy.", "dns.", "auth."].map((p) => (
+          {["user.", "node.", "authkey.", "apikey.", "policy.", "dns.", "auth."].map((p) => (
             <option key={p} value={p}>
               {p}*
             </option>
@@ -381,130 +388,115 @@ function AuditTab() {
 function AdvancedTab() {
   const backfill = useBackfillIps();
   const debugCreate = useDebugCreateNode();
-  const { data: users } = useUsers();
   const toast = useToast();
 
-  const [dryRunChanges, setDryRunChanges] = useState<string[] | null>(null);
-  const [debug, setDebug] = useState({ user: "", key: "", name: "", routes: "" });
-  const [legacyRegister, setLegacyRegister] = useState(
-    () => localStorage.getItem("hc-legacy-register") === "true",
-  );
+  const [backfillOpen, setBackfillOpen] = useState(false);
+  const [changes, setChanges] = useState<string[] | null>(null);
+  const [debug, setDebug] = useState({ hostname: "", routes: "" });
+  const [debugAuthId, setDebugAuthId] = useState<string | null>(null);
 
   return (
     <div className="space-y-4">
       <Card title="Backfill IP addresses">
         <p className="mb-3 text-sm text-slate-600 dark:text-slate-300">
           Assigns missing IPv4/IPv6 addresses to nodes after you enable an additional address family
-          in headscale's <Code>prefixes</Code> config. Always dry-run first.
+          in headscale's <Code>prefixes</Code> config. Headscale 0.30 has no dry run for this: the
+          changes are applied and then listed.
         </p>
-        <div className="flex gap-2">
-          <Button
-            loading={backfill.isPending && !backfill.variables?.confirmed}
-            onClick={() =>
-              backfill.mutate(
-                { confirmed: false },
-                {
-                  onSuccess: (res) => setDryRunChanges(res.changes ?? []),
-                  onError: (e) => toast.error("Dry run failed", errorText(e)),
-                },
-              )
-            }
-          >
-            Dry run
-          </Button>
-          <Button
-            variant="danger"
-            disabled={dryRunChanges === null}
-            loading={backfill.isPending && backfill.variables?.confirmed}
-            onClick={() =>
-              backfill.mutate(
-                { confirmed: true },
-                {
-                  onSuccess: (res) => {
-                    setDryRunChanges(res.changes ?? []);
-                    toast.success("Backfill applied");
-                  },
-                  onError: (e) => toast.error("Backfill failed", errorText(e)),
-                },
-              )
-            }
-          >
-            Apply
-          </Button>
-        </div>
-        {dryRunChanges !== null && (
+        <Button variant="danger" loading={backfill.isPending} onClick={() => setBackfillOpen(true)}>
+          Assign missing addresses…
+        </Button>
+        {changes !== null && (
           <ul className="mt-3 max-h-48 space-y-0.5 overflow-y-auto rounded-sm bg-slate-50 p-2 font-mono text-xs dark:bg-slate-800">
-            {dryRunChanges.length === 0 ? <li>no changes needed</li> : dryRunChanges.map((c, i) => <li key={i}>{c}</li>)}
+            {changes.length === 0 ? <li>no changes were needed</li> : changes.map((c, i) => <li key={i}>{c}</li>)}
           </ul>
         )}
-        <CliHint command="headscale nodes backfillips [--confirmed]" />
+        <p className="mt-3 text-xs text-slate-400">
+          This is the one call that still uses headscale's legacy API (<Code>/api/v1</Code>), which headscale
+          plans to remove in 0.33.
+        </p>
+        {backfillOpen && (
+          <ConfirmDialog
+            title="Assign missing addresses"
+            message="Every node that lacks an address in one of the configured prefixes gets one now. This cannot be previewed or undone."
+            confirmLabel="Assign addresses"
+            danger
+            busy={backfill.isPending}
+            onCancel={() => setBackfillOpen(false)}
+            onConfirm={() =>
+              backfill.mutate(undefined, {
+                onSuccess: (res) => {
+                  setChanges(res.changes ?? []);
+                  setBackfillOpen(false);
+                  toast.success("Backfill applied");
+                },
+                onError: (e) => {
+                  setBackfillOpen(false);
+                  toast.error("Backfill failed", errorText(e));
+                },
+              })
+            }
+          />
+        )}
       </Card>
 
-      <Card title="Create debug node">
+      <Card title="Create debug registration">
         <div className="mb-3 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-200">
-          Testing only — creates a node record without a real client connecting.
+          Testing only — makes a registration of a made-up machine, as if a client had asked to join. Register
+          it on the Registrations page to turn it into a node.
         </div>
         <div className="grid gap-3 sm:grid-cols-2">
-          <Field label="User">
-            <Select value={debug.user} onChange={(e) => setDebug({ ...debug, user: e.target.value })}>
-              <option value="">Select…</option>
-              {(users ?? []).map((u) => (
-                <option key={u.id} value={u.name}>
-                  {userLabel(u)}
-                </option>
-              ))}
-            </Select>
-          </Field>
-          <Field label="Node name">
-            <Input value={debug.name} onChange={(e) => setDebug({ ...debug, name: e.target.value })} placeholder="test-node" />
-          </Field>
-          <Field label="Registration key">
-            <Input value={debug.key} onChange={(e) => setDebug({ ...debug, key: e.target.value })} placeholder="hskey-authreq-… (a pending registration id)" />
+          <Field label="Hostname">
+            <Input
+              value={debug.hostname}
+              onChange={(e) => setDebug({ ...debug, hostname: e.target.value })}
+              placeholder="test-node"
+            />
           </Field>
           <Field label="Advertised routes (optional)">
-            <Input value={debug.routes} onChange={(e) => setDebug({ ...debug, routes: e.target.value })} placeholder="10.0.0.0/24,192.168.1.0/24" />
+            <Input
+              value={debug.routes}
+              onChange={(e) => setDebug({ ...debug, routes: e.target.value })}
+              placeholder="10.0.0.0/24,192.168.1.0/24"
+            />
           </Field>
         </div>
         <div className="mt-3">
           <Button
             variant="primary"
-            disabled={!debug.user || !debug.name || !debug.key}
+            disabled={!debug.hostname.trim()}
             loading={debugCreate.isPending}
             onClick={() =>
               debugCreate.mutate(
                 {
-                  user: debug.user,
-                  key: debug.key,
-                  name: debug.name,
+                  hostname: debug.hostname.trim(),
                   routes: debug.routes.split(",").map((r) => r.trim()).filter(Boolean),
                 },
                 {
-                  onSuccess: (res) => toast.success(`Debug node ${res.node.givenName} created`),
+                  onSuccess: (res) => {
+                    setDebugAuthId(res.request.id);
+                    toast.success("Debug registration created");
+                  },
                   onError: (e) => toast.error("Creation failed", errorText(e)),
                 },
               )
             }
           >
-            Create debug node
+            Create debug registration
           </Button>
         </div>
-        <CliHint command={`headscale debug create-node --user ${debug.user || "<user>"} --key ${debug.key || "<key>"} --name ${debug.name || "<name>"}`} />
-      </Card>
-
-      <Card title="Legacy registration endpoint">
-        <p className="mb-2 text-sm text-slate-600 dark:text-slate-300">
-          Headscale 0.29 deprecates <Code>POST /api/v1/node/register</Code> in favor of the new{" "}
-          <Code>/api/v1/auth/register</Code>. If registrations fail through the normal path, this
-          fallback switches the Registrations page to the legacy endpoint.
-        </p>
-        <Checkbox
-          checked={legacyRegister}
-          onChange={(e) => {
-            setLegacyRegister(e.target.checked);
-            localStorage.setItem("hc-legacy-register", String(e.target.checked));
-          }}
-          label="Use the deprecated legacy register endpoint (troubleshooting only)"
-        />
+        {debugAuthId && (
+          <div className="mt-3 rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800">
+            <p className="text-slate-600 dark:text-slate-300">
+              Auth ID of the waiting registration — paste it on the Registrations page:
+            </p>
+            <p className="mt-1 flex flex-wrap items-center gap-2">
+              <Code>{debugAuthId}</Code>
+              <CopyButton text={debugAuthId} />
+            </p>
+          </div>
+        )}
+        <CliHint command={`headscale debug create-node --name ${debug.hostname || "<hostname>"} --key <auth-id>`} />
       </Card>
 
       <CapabilityNotice level="ui-local">

@@ -1,17 +1,23 @@
 // Machines: table with search + filters, rename / tags / routes / expire /
-// delete flows, node detail drawer, and the Add-device wizard.
+// approve / delete flows, node detail drawer, and the Add-device wizard.
+//
+// Every write sends the revision of the machine as it was shown. Headscale
+// refuses a write for a machine that changed since (409); the page then says
+// so and shows the fresh state instead of writing over the other change.
 
-import { useMemo, useState } from "react";
-import { useNavigate, useParams } from "react-router-dom";
-import { ApiError } from "../api/client";
+import { useEffect, useMemo, useState } from "react";
+import { useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { ApiError, conflictNode } from "../api/client";
 import {
-  useCreatePreAuthKey,
+  lookupAuthRequest,
+  useCreateAuthKey,
   useDeleteNode,
   useExpireNode,
   useMeta,
   useNodes,
   useRegisterDevice,
   useRenameNode,
+  useSetApproval,
   useSetRoutes,
   useSetTags,
   useUsers,
@@ -30,19 +36,41 @@ import {
 import { Badge, Button, Checkbox, EmptyState, Field, Input, Modal, OnlineDot, RowMenu, Select, Table, Td, Th, useToast } from "../components/ui";
 import {
   DAY,
+  absoluteTime,
   expiresWithin,
-  isExpired,
   nodeAdvertisesExit,
   nodeIsExitNode,
+  ownerLabel,
   relativeTime,
+  shortClientVersion,
   subnetRoutesOf,
   userLabel,
 } from "../lib/format";
 
-const HOSTNAME_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])$/;
+// A node name is a DNS label: lowercase letters, digits and hyphens, not at
+// either end, at most 63 characters.
+const HOSTNAME_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+
+type NodeAction = "rename" | "tags" | "routes" | "expire" | "approve" | "unapprove" | "delete";
+
+/**
+ * The toast of a failed write. A machine that changed since it was loaded is
+ * its own case: nothing was written, and the list has the fresh state.
+ */
+function nodeWriteError(toast: ReturnType<typeof useToast>, title: string, e: unknown): boolean {
+  if (conflictNode(e) || (e instanceof ApiError && e.status === 409 && e.code === "conflict")) {
+    toast.error(
+      "This machine changed since you opened it",
+      "Another admin, the CLI or headscale itself changed it in the meantime. Nothing was written — the list shows the current state; check it and try again.",
+    );
+    return true;
+  }
+  toast.error(title, errorText(e));
+  return false;
+}
 
 type Filter =
-  | { kind: "state"; value: "online" | "offline" | "expired" | "expires-soon" }
+  | { kind: "state"; value: "online" | "offline" | "expired" | "expires-soon" | "pending-approval" }
   | { kind: "user"; value: string }
   | { kind: "tag"; value: string }
   | { kind: "is"; value: string }
@@ -50,13 +78,7 @@ type Filter =
 
 function nodeMatches(n: Node, search: string, filters: Filter[]): boolean {
   if (search) {
-    const hay = [
-      n.givenName,
-      n.name,
-      ...(n.ipAddresses ?? []),
-      userLabel(n.user),
-      ...(n.tags ?? []),
-    ]
+    const hay = [n.name, n.hostname, ...(n.addresses ?? []), ownerLabel(n.owner), n.os, n.clientVersion]
       .join(" ")
       .toLowerCase();
     if (!hay.includes(search.toLowerCase())) return false;
@@ -71,16 +93,17 @@ function nodeMatches(n: Node, search: string, filters: Filter[]): boolean {
     const ok = group.some((f) => {
       switch (f.kind) {
         case "state":
-          if (f.value === "online") return n.online;
-          if (f.value === "offline") return !n.online;
-          if (f.value === "expired") return isExpired(n.expiry);
-          return expiresWithin(n.expiry, 7 * DAY);
+          if (f.value === "online") return n.connectedToControl;
+          if (f.value === "offline") return !n.connectedToControl;
+          if (f.value === "expired") return n.expired;
+          if (f.value === "pending-approval") return !n.approved;
+          return !n.expired && expiresWithin(n.expiry, 7 * DAY);
         case "user":
-          return userLabel(n.user) === f.value;
+          return !!n.owner.user && userLabel(n.owner.user) === f.value;
         case "tag":
-          return (n.tags ?? []).includes(f.value);
+          return n.owner.tags.includes(f.value);
         case "registered":
-          return (n.registerMethod ?? "").toLowerCase().includes(f.value);
+          return n.registerMethod === f.value;
         case "is":
           switch (f.value) {
             case "exit-node":
@@ -88,9 +111,11 @@ function nodeMatches(n: Node, search: string, filters: Filter[]): boolean {
             case "subnet-router":
               return subnetRoutesOf(n).advertised.length > 0;
             case "ephemeral":
-              return !!n.preAuthKey?.ephemeral;
+              return n.ephemeral;
             case "tagged":
-              return (n.tags ?? []).length > 0;
+              return n.owner.tags.length > 0;
+            case "update-available":
+              return n.updateAvailable;
             case "pending-routes":
               return subnetRoutesOf(n).pending.length > 0 ||
                 (nodeAdvertisesExit(n) && !nodeIsExitNode(n));
@@ -111,17 +136,41 @@ export function MachinesPage() {
   const { data: meta } = useMeta();
   const { id: detailId } = useParams();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const [search, setSearch] = useState("");
-  const [filters, setFilters] = useState<Filter[]>([]);
+  // The dashboard links here with ?approval=pending to show who waits.
+  const [filters, setFilters] = useState<Filter[]>(() =>
+    searchParams.get("approval") === "pending" ? [{ kind: "state", value: "pending-approval" }] : [],
+  );
   const [modal, setModal] = useState<
     | { kind: "rename"; node: Node }
     | { kind: "tags"; node: Node }
     | { kind: "routes"; node: Node }
     | { kind: "expire"; node: Node }
+    | { kind: "unapprove"; node: Node }
     | { kind: "delete"; node: Node }
     | { kind: "add" }
     | null
   >(null);
+  const deviceApproval = meta?.capabilities.deviceApproval ?? false;
+  const setApproval = useSetApproval();
+  const toast = useToast();
+
+  // Approving lets a waiting device in: one click, no dialog. Taking an
+  // approval back cuts a device off, so that one asks first.
+  const onAction = (node: Node) => (kind: NodeAction) => {
+    if (kind === "approve") {
+      setApproval.mutate(
+        { id: node.id, approved: true, revision: node.revision },
+        {
+          onSuccess: (res) => toast.success(`Approved ${res.node.name}`),
+          onError: (e) => nodeWriteError(toast, "Approve failed", e),
+        },
+      );
+      return;
+    }
+    setModal({ kind, node });
+  };
 
   const filtered = useMemo(
     () => (nodes ?? []).filter((n) => nodeMatches(n, search, filters)),
@@ -141,7 +190,10 @@ export function MachinesPage() {
         title="Machines"
         subtitle={
           nodes
-            ? `${nodes.filter((n) => n.online).length} online of ${nodes.length}`
+            ? `${nodes.filter((n) => n.connectedToControl).length} online of ${nodes.length}` +
+              (deviceApproval && nodes.some((n) => !n.approved)
+                ? ` · ${nodes.filter((n) => !n.approved).length} waiting for approval`
+                : "")
             : undefined
         }
         actions={
@@ -153,12 +205,12 @@ export function MachinesPage() {
 
       <div className="mb-4 flex flex-wrap items-center gap-2">
         <Input
-          placeholder="Search name, IP, user, tag…"
+          placeholder="Search name, IP, user, tag, OS…"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
           className="max-w-xs"
         />
-        <FilterPicker onAdd={addFilter} nodes={nodes ?? []} />
+        <FilterPicker onAdd={addFilter} nodes={nodes ?? []} deviceApproval={deviceApproval} />
         {filters.map((f, i) => (
           <Badge key={i} tone="blue">
             {f.kind}:{f.value}
@@ -191,6 +243,7 @@ export function MachinesPage() {
               <Th>Machine</Th>
               <Th>Owner</Th>
               <Th>Address</Th>
+              <Th>Client</Th>
               <Th>Status</Th>
               <Th>Expiry</Th>
               <Th className="w-10" />
@@ -201,8 +254,9 @@ export function MachinesPage() {
             <NodeRow
               key={n.id}
               node={n}
+              deviceApproval={deviceApproval}
               onOpen={() => navigate(`/machines/${n.id}`)}
-              onAction={(kind) => setModal({ kind, node: n } as any)}
+              onAction={onAction(n)}
               onFilterUser={(u) => addFilter({ kind: "user", value: u })}
               onFilterTag={(t) => addFilter({ kind: "tag", value: t })}
             />
@@ -214,24 +268,38 @@ export function MachinesPage() {
       {modal?.kind === "tags" && <TagsModal node={modal.node} onClose={() => setModal(null)} />}
       {modal?.kind === "routes" && <RoutesModal node={modal.node} onClose={() => setModal(null)} />}
       {modal?.kind === "expire" && <ExpireModal node={modal.node} onClose={() => setModal(null)} />}
+      {modal?.kind === "unapprove" && <UnapproveModal node={modal.node} onClose={() => setModal(null)} />}
       {modal?.kind === "delete" && <DeleteModal node={modal.node} onClose={() => setModal(null)} />}
       {modal?.kind === "add" && (
-        <AddDeviceWizard publicServerUrl={meta?.publicServerUrl ?? ""} onClose={() => setModal(null)} />
+        <AddDeviceWizard
+          publicServerUrl={meta?.publicServerUrl ?? ""}
+          deviceApproval={deviceApproval}
+          onClose={() => setModal(null)}
+        />
       )}
       {detailNode && (
         <NodeDetail
           node={detailNode}
+          deviceApproval={deviceApproval}
           onClose={() => navigate("/machines")}
-          onAction={(kind) => setModal({ kind, node: detailNode } as any)}
+          onAction={onAction(detailNode)}
         />
       )}
     </>
   );
 }
 
-function FilterPicker({ onAdd, nodes }: { onAdd: (f: Filter) => void; nodes: Node[] }) {
-  const users = [...new Set(nodes.map((n) => userLabel(n.user)))].filter((u) => u !== "—");
-  const tags = [...new Set(nodes.flatMap((n) => n.tags ?? []))];
+function FilterPicker({
+  onAdd,
+  nodes,
+  deviceApproval,
+}: {
+  onAdd: (f: Filter) => void;
+  nodes: Node[];
+  deviceApproval: boolean;
+}) {
+  const users = [...new Set(nodes.flatMap((n) => (n.owner.user ? [userLabel(n.owner.user)] : [])))];
+  const tags = [...new Set(nodes.flatMap((n) => n.owner.tags))];
   return (
     <Select
       value=""
@@ -249,6 +317,7 @@ function FilterPicker({ onAdd, nodes }: { onAdd: (f: Filter) => void; nodes: Nod
         <option value="state:offline">offline</option>
         <option value="state:expired">expired</option>
         <option value="state:expires-soon">expires soon</option>
+        {deviceApproval && <option value="state:pending-approval">waiting for approval</option>}
       </optgroup>
       <optgroup label="Properties">
         <option value="is:exit-node">exit node</option>
@@ -257,9 +326,10 @@ function FilterPicker({ onAdd, nodes }: { onAdd: (f: Filter) => void; nodes: Nod
         <option value="is:ephemeral">ephemeral</option>
         <option value="is:tagged">tagged</option>
         <option value="is:never-expires">never expires</option>
+        <option value="is:update-available">client update available</option>
       </optgroup>
       <optgroup label="Registered via">
-        <option value="registered:auth_key">auth key</option>
+        <option value="registered:authKey">auth key</option>
         <option value="registered:cli">interactive</option>
         <option value="registered:oidc">OIDC</option>
       </optgroup>
@@ -285,57 +355,86 @@ function FilterPicker({ onAdd, nodes }: { onAdd: (f: Filter) => void; nodes: Nod
   );
 }
 
-function NodeBadges({ n }: { n: Node }) {
+function NodeBadges({ n, deviceApproval }: { n: Node; deviceApproval: boolean }) {
   const routes = subnetRoutesOf(n);
   return (
     <span className="flex flex-wrap gap-1">
-      {isExpired(n.expiry) && <Badge tone="red">Expired</Badge>}
-      {!isExpired(n.expiry) && expiresWithin(n.expiry, 7 * DAY) && (
-        <Badge tone="yellow">Expires soon</Badge>
+      {deviceApproval && !n.approved && (
+        <Badge tone="yellow" title="This device waits for an admin to approve it before it can use the tailnet">
+          Awaiting approval
+        </Badge>
       )}
-      {n.preAuthKey?.ephemeral && <Badge tone="purple">Ephemeral</Badge>}
+      {n.expired && <Badge tone="red">Expired</Badge>}
+      {!n.expired && expiresWithin(n.expiry, 7 * DAY) && <Badge tone="yellow">Expires soon</Badge>}
+      {n.ephemeral && <Badge tone="purple">Ephemeral</Badge>}
       {nodeIsExitNode(n) && <Badge tone="blue">Exit node</Badge>}
       {routes.advertised.length > 0 && <Badge tone="blue">Subnet router</Badge>}
       {(routes.pending.length > 0 || (nodeAdvertisesExit(n) && !nodeIsExitNode(n))) && (
         <Badge tone="yellow">Routes pending</Badge>
       )}
+      {n.problems.length > 0 && (
+        <Badge tone="red" title={`headscale reports: ${n.problems.join(", ")}`}>
+          Needs attention
+        </Badge>
+      )}
     </span>
   );
 }
 
+/** What the row and the drawer offer for a node, given device approval. */
+function nodeMenu(n: Node, deviceApproval: boolean): ReadonlyArray<readonly [NodeAction, string]> {
+  const approval: Array<readonly [NodeAction, string]> = !deviceApproval
+    ? []
+    : n.approved
+      ? [["unapprove", "Take back approval…"]]
+      : [["approve", "Approve device"]];
+  return [
+    ...approval,
+    ["rename", "Rename"],
+    ["tags", "Edit tags"],
+    ["routes", "Edit route settings"],
+    ["expire", "Expiry…"],
+    ["delete", "Delete…"],
+  ];
+}
+
 function NodeRow({
   node: n,
+  deviceApproval,
   onOpen,
   onAction,
   onFilterUser,
   onFilterTag,
 }: {
   node: Node;
+  deviceApproval: boolean;
   onOpen: () => void;
-  onAction: (kind: "rename" | "tags" | "routes" | "expire" | "delete") => void;
+  onAction: (kind: NodeAction) => void;
   onFilterUser: (user: string) => void;
   onFilterTag: (tag: string) => void;
 }) {
-  const tagged = (n.tags ?? []).length > 0;
+  const tagged = n.owner.tags.length > 0;
   return (
     <tr className="hover:bg-slate-50 dark:hover:bg-slate-800/50">
       <Td>
         <button onClick={onOpen} className="text-left">
           <span className="font-medium text-slate-900 hover:underline dark:text-slate-100">
-            {n.givenName || n.name}
+            {n.name || n.hostname}
           </span>
-          {n.name && n.name !== n.givenName && (
-            <span className="ml-1.5 text-xs text-slate-400">({n.name})</span>
+          {n.hostname && n.hostname !== n.name && (
+            <span className="ml-1.5 text-xs text-slate-400" title="Hostname the machine reports">
+              ({n.hostname})
+            </span>
           )}
         </button>
         <div className="mt-1">
-          <NodeBadges n={n} />
+          <NodeBadges n={n} deviceApproval={deviceApproval} />
         </div>
       </Td>
       <Td>
         {tagged ? (
           <span className="flex flex-wrap gap-1">
-            {(n.tags ?? []).map((t) => (
+            {n.owner.tags.map((t) => (
               <button key={t} onClick={() => onFilterTag(t)}>
                 <Badge tone="purple">{t}</Badge>
               </button>
@@ -344,45 +443,50 @@ function NodeRow({
         ) : (
           <button
             className="text-slate-700 hover:underline dark:text-slate-300"
-            onClick={() => onFilterUser(userLabel(n.user))}
+            onClick={() => onFilterUser(userLabel(n.owner.user))}
           >
-            {userLabel(n.user)}
+            {userLabel(n.owner.user)}
           </button>
         )}
       </Td>
       <Td>
         <span className="flex items-center gap-1 font-mono text-xs">
-          {n.ipAddresses?.[0] ?? "—"}
-          {n.ipAddresses?.[0] && <CopyButton text={n.ipAddresses[0]} />}
+          {n.addresses?.[0] ?? "—"}
+          {n.addresses?.[0] && <CopyButton text={n.addresses[0]} />}
         </span>
       </Td>
       <Td>
-        <span className="flex items-center gap-1.5">
-          <OnlineDot online={n.online} />
+        {n.os || n.clientVersion ? (
           <span className="text-xs text-slate-500">
-            {n.online ? "online" : relativeTime(n.lastSeen)}
+            {n.os || "?"}
+            {n.clientVersion && <span className="ml-1 text-slate-400">{shortClientVersion(n.clientVersion)}</span>}
+            {n.updateAvailable && (
+              <span className="ml-1.5">
+                <Badge tone="yellow" title="A newer Tailscale client is available for this machine">
+                  update
+                </Badge>
+              </span>
+            )}
+          </span>
+        ) : (
+          <span className="text-xs text-slate-400">—</span>
+        )}
+      </Td>
+      <Td>
+        <span className="flex items-center gap-1.5">
+          <OnlineDot online={n.connectedToControl} />
+          <span className="text-xs text-slate-500">
+            {n.connectedToControl ? "online" : relativeTime(n.lastSeen)}
           </span>
         </span>
       </Td>
       <Td>
-        <span className="text-xs text-slate-500">
+        <span className="text-xs text-slate-500" title={absoluteTime(n.expiry)}>
           {n.expiry ? relativeTime(n.expiry) : "never"}
         </span>
       </Td>
       <Td>
-        <RowMenu
-          width="w-44"
-          items={
-            [
-              ["rename", "Rename"],
-              ["tags", "Edit tags"],
-              ["routes", "Edit route settings"],
-              ["expire", "Expiry…"],
-              ["delete", "Delete…"],
-            ] as const
-          }
-          onSelect={onAction}
-        />
+        <RowMenu width="w-48" items={nodeMenu(n, deviceApproval)} onSelect={onAction} />
       </Td>
     </tr>
   );
@@ -391,16 +495,16 @@ function NodeRow({
 // ---- modals ----
 
 function RenameModal({ node, onClose }: { node: Node; onClose: () => void }) {
-  const [name, setName] = useState(node.givenName ?? "");
+  const [name, setName] = useState(node.name ?? "");
   const rename = useRenameNode();
   const toast = useToast();
   const valid = HOSTNAME_RE.test(name);
   return (
-    <Modal title={`Rename ${node.givenName}`} onClose={onClose}>
+    <Modal title={`Rename ${node.name}`} onClose={onClose}>
       <div className="space-y-3">
         <Field
           label="New name"
-          hint="2–63 lowercase letters, digits or hyphens; becomes the MagicDNS name. Headscale appends a numeric suffix on collisions."
+          hint="1–63 lowercase letters, digits or hyphens; becomes the MagicDNS name. A name another machine has is refused."
         >
           <Input
             value={name}
@@ -411,21 +515,32 @@ function RenameModal({ node, onClose }: { node: Node; onClose: () => void }) {
         {!valid && name.length > 0 && (
           <p className="text-xs text-red-600">Invalid hostname format.</p>
         )}
+        {node.hostname && node.hostname !== node.name && (
+          <p className="text-xs text-slate-500">
+            The machine itself reports the hostname <Code>{node.hostname}</Code>; that does not change.
+          </p>
+        )}
         <div className="flex justify-end gap-2">
           <Button onClick={onClose}>Cancel</Button>
           <Button
             variant="primary"
-            disabled={!valid || name === node.givenName}
+            disabled={!valid || name === node.name}
             loading={rename.isPending}
             onClick={() =>
               rename.mutate(
-                { id: node.id, newName: name },
+                { id: node.id, newName: name, revision: node.revision },
                 {
                   onSuccess: () => {
                     toast.success(`Renamed to ${name}`);
                     onClose();
                   },
-                  onError: (e) => toast.error("Rename failed", errorText(e)),
+                  onError: (e) => {
+                    if (e instanceof ApiError && e.code === "name_taken") {
+                      toast.error("Another machine already has this name");
+                      return;
+                    }
+                    if (nodeWriteError(toast, "Rename failed", e)) onClose();
+                  },
                 },
               )
             }
@@ -433,18 +548,18 @@ function RenameModal({ node, onClose }: { node: Node; onClose: () => void }) {
             Rename
           </Button>
         </div>
-        <CliHint command={`headscale nodes rename --identifier ${node.id} ${name || "<new-name>"}`} />
+        <CliHint command={`headscale nodes set ${node.id} --name ${name || "<new-name>"}`} />
       </div>
     </Modal>
   );
 }
 
 function TagsModal({ node, onClose }: { node: Node; onClose: () => void }) {
-  const [tags, setTags] = useState<string[]>(node.tags ?? []);
+  const [tags, setTags] = useState<string[]>(node.owner.tags);
   const [draft, setDraft] = useState("");
   const setTagsMut = useSetTags();
   const toast = useToast();
-  const wasUserOwned = (node.tags ?? []).length === 0;
+  const wasUserOwned = node.owner.tags.length === 0;
 
   const addDraft = () => {
     let t = draft.trim().toLowerCase();
@@ -455,13 +570,19 @@ function TagsModal({ node, onClose }: { node: Node; onClose: () => void }) {
   };
 
   return (
-    <Modal title={`Tags for ${node.givenName}`} onClose={onClose}>
+    <Modal title={`Tags for ${node.name}`} onClose={onClose}>
       <div className="space-y-3">
         {wasUserOwned && tags.length > 0 && (
           <CapabilityNotice level="impossible">
-            Adding tags converts this node to <strong>tag ownership</strong>. Since headscale 0.28,
-            tagged nodes never expire and cannot be returned to user ownership.
+            Adding tags converts this node to <strong>tag ownership</strong>: it no longer belongs to{" "}
+            {userLabel(node.owner.user)}, and headscale cannot give it back to a user. Its key expiry stays as it
+            is.
           </CapabilityNotice>
+        )}
+        {!wasUserOwned && tags.length === 0 && (
+          <p className="text-xs text-red-600">
+            A tagged machine needs at least one tag. To give it back to a user, delete it and register it again.
+          </p>
         )}
         <div className="flex flex-wrap gap-1.5">
           {tags.map((t) => (
@@ -489,22 +610,33 @@ function TagsModal({ node, onClose }: { node: Node; onClose: () => void }) {
           <Button onClick={addDraft}>Add</Button>
         </div>
         <p className="text-xs text-slate-500">
-          Tags must be owned in the policy's <Code>tagOwners</Code> section to be usable in ACLs.
+          Headscale accepts only tags the policy defines in <Code>tagOwners</Code>.
         </p>
         <div className="flex justify-end gap-2">
           <Button onClick={onClose}>Cancel</Button>
           <Button
             variant="primary"
+            disabled={tags.length === 0}
             loading={setTagsMut.isPending}
             onClick={() =>
               setTagsMut.mutate(
-                { id: node.id, tags },
+                { id: node.id, tags, revision: node.revision },
                 {
                   onSuccess: () => {
                     toast.success("Tags updated");
                     onClose();
                   },
-                  onError: (e) => toast.error("Tag update failed", errorText(e)),
+                  onError: (e) => {
+                    if (e instanceof ApiError && e.code === "tags_not_permitted") {
+                      const refused = (e.details?.tags as string[] | undefined) ?? [];
+                      toast.error(
+                        "The policy does not define these tags",
+                        `${refused.join(", ") || "A tag"} is not in tagOwners of the policy. Add it there first (Access Controls).`,
+                      );
+                      return;
+                    }
+                    if (nodeWriteError(toast, "Tag update failed", e)) onClose();
+                  },
                 },
               )
             }
@@ -512,7 +644,7 @@ function TagsModal({ node, onClose }: { node: Node; onClose: () => void }) {
             Save tags
           </Button>
         </div>
-        <CliHint command={`headscale nodes tag --identifier ${node.id} --tags ${tags.join(",") || "<tags>"}`} />
+        <CliHint command={`headscale nodes tags set ${node.id} ${tags.join(",") || "<tags>"}`} />
       </div>
     </Modal>
   );
@@ -546,7 +678,7 @@ export function RoutesModal({ node, onClose }: { node: Node; onClose: () => void
         id: node.id,
         approve,
         revoke,
-        expectedApproved: node.approvedRoutes ?? [],
+        revision: node.revision,
       },
       {
         onSuccess: () => {
@@ -554,21 +686,13 @@ export function RoutesModal({ node, onClose }: { node: Node; onClose: () => void
           onClose();
         },
         onError: (e) => {
-          if (e instanceof ApiError && e.status === 409) {
-            toast.error(
-              "Routes changed elsewhere",
-              "This node's approved routes were modified concurrently (another admin or an autoApprover). Reopen the panel to see the fresh state.",
-            );
-            onClose();
-            return;
-          }
-          toast.error("Route update failed", errorText(e));
+          if (nodeWriteError(toast, "Route update failed", e)) onClose();
         },
       },
     );
 
   return (
-    <Modal title={`Route settings — ${node.givenName}`} onClose={onClose} wide>
+    <Modal title={`Route settings — ${node.name}`} onClose={onClose} wide>
       <div className="space-y-4">
         <section>
           <h3 className="mb-2 text-sm font-semibold">Subnet routes</h3>
@@ -581,7 +705,7 @@ export function RoutesModal({ node, onClose }: { node: Node; onClose: () => void
             <ul className="space-y-1.5">
               {allSubnet.map((r) => {
                 const advertised = routes.advertised.includes(r);
-                const serving = (node.subnetRoutes ?? []).includes(r);
+                const serving = (node.servingRoutes ?? []).includes(r);
                 return (
                   <li key={r} className="flex items-center justify-between gap-2 rounded-md border border-slate-200 px-3 py-2 dark:border-slate-700">
                     <Checkbox
@@ -644,7 +768,7 @@ export function RoutesModal({ node, onClose }: { node: Node; onClose: () => void
             Apply changes
           </Button>
         </div>
-        <CliHint command={`headscale nodes approve-routes --identifier ${node.id} --routes <full-list>`} />
+        <CliHint command={`headscale nodes routes set ${node.id} <full-list>`} />
       </div>
     </Modal>
   );
@@ -655,16 +779,15 @@ function ExpireModal({ node, onClose }: { node: Node; onClose: () => void }) {
   const [at, setAt] = useState("");
   const expire = useExpireNode();
   const toast = useToast();
-  const tagged = (node.tags ?? []).length > 0;
 
   return (
-    <Modal title={`Key expiry — ${node.givenName}`} onClose={onClose}>
+    <Modal title={`Key expiry — ${node.name}`} onClose={onClose}>
       <div className="space-y-3 text-sm">
-        {tagged && (
-          <CapabilityNotice level="impossible">
-            Tagged nodes never expire in headscale — expiry settings have no effect on this node.
-          </CapabilityNotice>
-        )}
+        <p className="text-xs text-slate-500">
+          Now: {node.expired ? "expired " : ""}
+          {node.expiry ? `${relativeTime(node.expiry)} (${absoluteTime(node.expiry)})` : "never expires"}. This
+          applies to tagged machines too.
+        </p>
         {(
           [
             ["now", "Expire now", "forces the device to re-authenticate"],
@@ -706,13 +829,16 @@ function ExpireModal({ node, onClose }: { node: Node; onClose: () => void }) {
                   id: node.id,
                   mode,
                   expiry: mode === "at" ? new Date(at).toISOString() : undefined,
+                  revision: node.revision,
                 },
                 {
                   onSuccess: () => {
                     toast.success("Expiry updated");
                     onClose();
                   },
-                  onError: (e) => toast.error("Expiry update failed", errorText(e)),
+                  onError: (e) => {
+                    if (nodeWriteError(toast, "Expiry update failed", e)) onClose();
+                  },
                 },
               )
             }
@@ -723,10 +849,10 @@ function ExpireModal({ node, onClose }: { node: Node; onClose: () => void }) {
         <CliHint
           command={
             mode === "never"
-              ? `headscale nodes expire --identifier ${node.id} --disable-expiry`
+              ? `headscale nodes set ${node.id} --expiry never`
               : mode === "at"
-                ? `headscale nodes expire --identifier ${node.id} --expiry <RFC3339>`
-                : `headscale nodes expire --identifier ${node.id}`
+                ? `headscale nodes set ${node.id} --expiry ${at ? new Date(at).toISOString() : "<time>"}`
+                : `headscale nodes expire ${node.id}`
           }
         />
       </div>
@@ -737,21 +863,21 @@ function ExpireModal({ node, onClose }: { node: Node; onClose: () => void }) {
 function DeleteModal({ node, onClose }: { node: Node; onClose: () => void }) {
   const deleteNode = useDeleteNode();
   const toast = useToast();
-  const serving = (node.subnetRoutes ?? []).length > 0;
+  const serving = (node.servingRoutes ?? []).length > 0;
   return (
     <ConfirmDialog
-      title={`Delete ${node.givenName}?`}
+      title={`Delete ${node.name}?`}
       danger
-      typeToConfirm={node.givenName}
+      typeToConfirm={node.name}
       confirmLabel="Delete machine"
       busy={deleteNode.isPending}
-      cli={`headscale nodes delete --identifier ${node.id}`}
+      cli={`headscale nodes delete ${node.id}`}
       message={
         <div className="space-y-2">
           <p>The machine is removed from the tailnet and must re-register to return.</p>
           {serving && (
             <p className="font-medium text-red-600 dark:text-red-400">
-              This node is currently serving routes ({(node.subnetRoutes ?? []).join(", ")}) — clients
+              This node is currently serving routes ({(node.servingRoutes ?? []).join(", ")}) — clients
               using them will lose connectivity.
             </p>
           )}
@@ -760,13 +886,52 @@ function DeleteModal({ node, onClose }: { node: Node; onClose: () => void }) {
       onCancel={onClose}
       onConfirm={() =>
         deleteNode.mutate(
-          { id: node.id },
+          { id: node.id, revision: node.revision },
           {
             onSuccess: () => {
-              toast.success(`Deleted ${node.givenName}`);
+              toast.success(`Deleted ${node.name}`);
               onClose();
             },
-            onError: (e) => toast.error("Delete failed", errorText(e)),
+            onError: (e) => {
+              if (nodeWriteError(toast, "Delete failed", e)) onClose();
+            },
+          },
+        )
+      }
+    />
+  );
+}
+
+/** Taking an approval back cuts the device off until it is approved again. */
+function UnapproveModal({ node, onClose }: { node: Node; onClose: () => void }) {
+  const setApproval = useSetApproval();
+  const toast = useToast();
+  return (
+    <ConfirmDialog
+      title={`Take back the approval of ${node.name}?`}
+      danger
+      confirmLabel="Take back approval"
+      busy={setApproval.isPending}
+      cli={`headscale nodes unapprove ${node.id}`}
+      message={
+        <p>
+          The device stays registered but can no longer use the tailnet until an admin approves it again. Nothing
+          else about it changes.
+        </p>
+      }
+      onCancel={onClose}
+      onConfirm={() =>
+        setApproval.mutate(
+          { id: node.id, approved: false, revision: node.revision },
+          {
+            onSuccess: () => {
+              toast.success(`${node.name} is no longer approved`);
+              onClose();
+            },
+            onError: (e) => {
+              nodeWriteError(toast, "Could not take the approval back", e);
+              onClose();
+            },
           },
         )
       }
@@ -778,18 +943,21 @@ function DeleteModal({ node, onClose }: { node: Node; onClose: () => void }) {
 
 function NodeDetail({
   node: n,
+  deviceApproval,
   onClose,
   onAction,
 }: {
   node: Node;
+  deviceApproval: boolean;
   onClose: () => void;
-  onAction: (kind: "rename" | "tags" | "routes" | "expire" | "delete") => void;
+  onAction: (kind: NodeAction) => void;
 }) {
   const registerLabel: Record<string, string> = {
-    REGISTER_METHOD_AUTH_KEY: "auth key",
-    REGISTER_METHOD_CLI: "interactive",
-    REGISTER_METHOD_OIDC: "OIDC",
+    authKey: "auth key",
+    cli: "interactive",
+    oidc: "OIDC",
   };
+  const attributes = Object.entries(n.attributes ?? {});
   return (
     <div className="fixed inset-0 z-40 flex justify-end bg-black/30" onClick={onClose}>
       <div
@@ -799,11 +967,11 @@ function NodeDetail({
         <div className="mb-4 flex items-start justify-between">
           <div>
             <h2 className="flex items-center gap-2 text-lg font-semibold">
-              <OnlineDot online={n.online} /> {n.givenName}
+              <OnlineDot online={n.connectedToControl} /> {n.name || n.hostname}
             </h2>
-            <p className="text-xs text-slate-500">{n.name}</p>
+            <p className="text-xs text-slate-500">{n.fqdn || n.hostname}</p>
             <div className="mt-2">
-              <NodeBadges n={n} />
+              <NodeBadges n={n} deviceApproval={deviceApproval} />
             </div>
           </div>
           <button onClick={onClose} className="rounded-sm p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800">
@@ -812,55 +980,98 @@ function NodeDetail({
         </div>
 
         <div className="mb-4 flex flex-wrap gap-2">
+          {deviceApproval && !n.approved && (
+            <Button variant="primary" onClick={() => onAction("approve")}>
+              Approve device
+            </Button>
+          )}
           <Button onClick={() => onAction("rename")}>Rename</Button>
           <Button onClick={() => onAction("tags")}>Tags</Button>
           <Button onClick={() => onAction("routes")}>Routes</Button>
           <Button onClick={() => onAction("expire")}>Expiry</Button>
+          {deviceApproval && n.approved && <Button onClick={() => onAction("unapprove")}>Take back approval</Button>}
           <Button variant="danger" onClick={() => onAction("delete")}>
             Delete
           </Button>
         </div>
 
+        {n.problems.length > 0 && (
+          <div className="mb-4 rounded-md border border-red-300 bg-red-50 px-3 py-2 text-xs text-red-800 dark:border-red-700 dark:bg-red-950/40 dark:text-red-300">
+            Headscale reports a problem with this machine: <Code>{n.problems.join(", ")}</Code>.{" "}
+            {n.problems.includes("node_name_invalid") && "Give it a valid name with Rename. "}
+            {n.problems.includes("node_expiry_invalid") && "Set its expiry again with Expiry. "}
+          </div>
+        )}
+
         <dl className="space-y-3 text-sm">
           <DetailRow label="Owner">
-            {(n.tags ?? []).length > 0 ? (
+            {n.owner.tags.length > 0 ? (
               <span className="flex flex-wrap gap-1">
-                {(n.tags ?? []).map((t) => (
+                {n.owner.tags.map((t) => (
                   <Badge key={t} tone="purple">
                     {t}
                   </Badge>
                 ))}
               </span>
             ) : (
-              userLabel(n.user)
+              userLabel(n.owner.user)
             )}
             <p className="mt-1 text-xs text-slate-400">
-              Nodes are permanently bound to their user or tags at registration (headscale ≥0.28 — no
-              move-node).
+              A machine keeps its user. It can be turned into a tagged machine, but not back and not moved to
+              another user.
             </p>
+          </DetailRow>
+          {deviceApproval && (
+            <DetailRow label="Device approval">
+              {n.approved ? <Badge tone="green">approved</Badge> : <Badge tone="yellow">waiting for approval</Badge>}
+            </DetailRow>
+          )}
+          <DetailRow label="Name and hostname">
+            <span className="font-mono text-xs">{n.name}</span>
+            {n.hostname !== n.name && (
+              <span className="ml-2 text-xs text-slate-500">
+                reports itself as <span className="font-mono">{n.hostname}</span>
+              </span>
+            )}
           </DetailRow>
           <DetailRow label="Addresses">
             <ul className="space-y-0.5">
-              {(n.ipAddresses ?? []).map((ip) => (
+              {(n.addresses ?? []).map((ip) => (
                 <li key={ip} className="flex items-center gap-1 font-mono text-xs">
                   {ip} <CopyButton text={ip} />
                 </li>
               ))}
             </ul>
           </DetailRow>
-          <DetailRow label="Registered">
-            {registerLabel[n.registerMethod ?? ""] ?? "unknown"} · {relativeTime(n.createdAt)}
+          <DetailRow label="Client">
+            {n.os || n.clientVersion ? (
+              <span className="flex flex-wrap items-center gap-2">
+                <span>
+                  {n.os || "unknown OS"}
+                  {n.clientVersion && <span className="ml-1.5 font-mono text-xs text-slate-500">{n.clientVersion}</span>}
+                </span>
+                {n.updateAvailable && <Badge tone="yellow">update available</Badge>}
+              </span>
+            ) : (
+              <span className="text-slate-400">not reported yet (the machine has not connected)</span>
+            )}
           </DetailRow>
-          {n.preAuthKey && (
-            <DetailRow label="Pre-auth key">
-              <span className="font-mono text-xs">{n.preAuthKey.key || n.preAuthKey.id}</span>
-              {n.preAuthKey.ephemeral && (
-                <Badge tone="purple">ephemeral</Badge>
-              )}
-            </DetailRow>
-          )}
-          <DetailRow label="Last seen">{n.online ? "online now" : relativeTime(n.lastSeen)}</DetailRow>
-          <DetailRow label="Expiry">{n.expiry ? relativeTime(n.expiry) : "never"}</DetailRow>
+          <DetailRow label="Registered">
+            {registerLabel[n.registerMethod] ?? "unknown"} · {relativeTime(n.created)}
+            {n.createdBy && <span className="text-slate-500"> · by {n.createdBy.loginName || `user ${n.createdBy.id}`}</span>}
+            {n.authKeyId && <span className="text-slate-500"> · auth key #{n.authKeyId}</span>}
+          </DetailRow>
+          <DetailRow label="Last seen">{n.connectedToControl ? "online now" : relativeTime(n.lastSeen)}</DetailRow>
+          <DetailRow label="Expiry">
+            {n.expiry ? (
+              <span title={absoluteTime(n.expiry)}>
+                {n.expired ? "expired " : ""}
+                {relativeTime(n.expiry)}
+              </span>
+            ) : (
+              "never"
+            )}
+          </DetailRow>
           <DetailRow label="Machine key">
             <span className="break-all font-mono text-xs">{n.machineKey}</span>
           </DetailRow>
@@ -870,14 +1081,18 @@ function NodeDetail({
           <DetailRow label="Routes">
             <RouteSummary n={n} />
           </DetailRow>
+          {attributes.length > 0 && (
+            <DetailRow label="Posture attributes">
+              <ul className="space-y-0.5 font-mono text-xs">
+                {attributes.map(([k, v]) => (
+                  <li key={k}>
+                    {k} = {v}
+                  </li>
+                ))}
+              </ul>
+            </DetailRow>
+          )}
         </dl>
-
-        <div className="mt-5">
-          <CapabilityNotice level="impossible">
-            Headscale does not report client OS, version, endpoints, or netcheck data — those columns
-            from the Tailscale console cannot exist here.
-          </CapabilityNotice>
-        </div>
       </div>
     </div>
   );
@@ -902,7 +1117,7 @@ function RouteSummary({ n }: { n: Node }) {
       {[...new Set([...routes.advertised, ...routes.approved])].sort().map((r) => (
         <li key={r} className="flex items-center gap-2 font-mono">
           {r}
-          {(n.subnetRoutes ?? []).includes(r) ? (
+          {(n.servingRoutes ?? []).includes(r) ? (
             <Badge tone="green">serving</Badge>
           ) : routes.approved.includes(r) ? (
             <Badge tone="blue">approved</Badge>
@@ -923,14 +1138,22 @@ function RouteSummary({ n }: { n: Node }) {
 
 // ---- add device wizard ----
 
-function AddDeviceWizard({ publicServerUrl, onClose }: { publicServerUrl: string; onClose: () => void }) {
+function AddDeviceWizard({
+  publicServerUrl,
+  deviceApproval,
+  onClose,
+}: {
+  publicServerUrl: string;
+  deviceApproval: boolean;
+  onClose: () => void;
+}) {
   const [tab, setTab] = useState<"key" | "interactive">("key");
   return (
     <Modal title="Add device" onClose={onClose} wide>
       <div className="mb-4 flex gap-1 rounded-md bg-slate-100 p-1 dark:bg-slate-800">
         {(
           [
-            ["key", "Pre-auth key (unattended)"],
+            ["key", "Auth key (unattended)"],
             ["interactive", "Interactive login"],
           ] as const
         ).map(([value, label]) => (
@@ -948,7 +1171,7 @@ function AddDeviceWizard({ publicServerUrl, onClose }: { publicServerUrl: string
         ))}
       </div>
       {tab === "key" ? (
-        <PreAuthKeyFlow publicServerUrl={publicServerUrl} onClose={onClose} />
+        <AuthKeyFlow publicServerUrl={publicServerUrl} deviceApproval={deviceApproval} onClose={onClose} />
       ) : (
         <InteractiveFlow publicServerUrl={publicServerUrl} onClose={onClose} />
       )}
@@ -956,21 +1179,29 @@ function AddDeviceWizard({ publicServerUrl, onClose }: { publicServerUrl: string
   );
 }
 
-function PreAuthKeyFlow({ publicServerUrl, onClose }: { publicServerUrl: string; onClose: () => void }) {
+function AuthKeyFlow({
+  publicServerUrl,
+  deviceApproval,
+  onClose,
+}: {
+  publicServerUrl: string;
+  deviceApproval: boolean;
+  onClose: () => void;
+}) {
   const { data: users } = useUsers();
   const [userId, setUserId] = useState("");
   const [reusable, setReusable] = useState(false);
   const [ephemeral, setEphemeral] = useState(false);
+  const [preapproved, setPreapproved] = useState(false);
   const [hours, setHours] = useState(1);
-  const [tags, setTags] = useState("");
   const [secret, setSecret] = useState("");
-  const create = useCreatePreAuthKey();
+  const create = useCreateAuthKey();
   const toast = useToast();
 
   if (secret) {
     return (
       <SecretModal
-        title="Pre-auth key created"
+        title="Auth key created"
         secret={secret}
         extraCommand={{
           label: "Run on the device:",
@@ -981,6 +1212,7 @@ function PreAuthKeyFlow({ publicServerUrl, onClose }: { publicServerUrl: string;
     );
   }
 
+  const user = (users ?? []).find((u) => u.id === userId);
   return (
     <div className="space-y-3">
       <Field label="User">
@@ -1004,8 +1236,19 @@ function PreAuthKeyFlow({ publicServerUrl, onClose }: { publicServerUrl: string;
             </>
           }
         />
+        {deviceApproval && (
+          <Checkbox
+            checked={preapproved}
+            onChange={(e) => setPreapproved(e.target.checked)}
+            label={
+              <>
+                Preapproved <span className="text-xs text-slate-400">(skips device approval)</span>
+              </>
+            }
+          />
+        )}
       </div>
-      <Field label="Expires in">
+      <Field label="Expires in" hint="Headscale requires an expiry for every key.">
         <Select value={hours} onChange={(e) => setHours(Number(e.target.value))}>
           <option value={1}>1 hour (headscale default)</option>
           <option value={8}>8 hours</option>
@@ -1014,12 +1257,14 @@ function PreAuthKeyFlow({ publicServerUrl, onClose }: { publicServerUrl: string;
           <option value={24 * 90}>90 days</option>
         </Select>
       </Field>
-      <Field
-        label="ACL tags (optional)"
-        hint="Comma-separated, e.g. tag:server,tag:ci — the node registers as tag-owned and never expires."
-      >
-        <Input value={tags} onChange={(e) => setTags(e.target.value)} placeholder="tag:server" />
-      </Field>
+      <p className="text-xs text-slate-500 dark:text-slate-400">
+        For a key that registers tagged machines, or one with a description, use <strong>Keys → Create key</strong>.
+      </p>
+      {deviceApproval && !preapproved && (
+        <p className="text-xs text-amber-700 dark:text-amber-400">
+          Device approval is on: a device that joins with this key waits here until you approve it.
+        </p>
+      )}
       <div className="flex justify-end gap-2">
         <Button onClick={onClose}>Cancel</Button>
         <Button
@@ -1029,17 +1274,14 @@ function PreAuthKeyFlow({ publicServerUrl, onClose }: { publicServerUrl: string;
           onClick={() =>
             create.mutate(
               {
-                user: userId,
+                userId,
                 reusable,
                 ephemeral,
-                expiration: new Date(Date.now() + hours * 3600_000).toISOString(),
-                aclTags: tags
-                  .split(",")
-                  .map((t) => t.trim())
-                  .filter(Boolean),
+                preapproved: deviceApproval && preapproved,
+                expiry: new Date(Date.now() + hours * 3600_000).toISOString(),
               },
               {
-                onSuccess: (res) => setSecret(res.preAuthKey.key ?? ""),
+                onSuccess: (res) => setSecret(res.authKey.key ?? ""),
                 onError: (e) => toast.error("Key creation failed", errorText(e)),
               },
             )
@@ -1048,18 +1290,40 @@ function PreAuthKeyFlow({ publicServerUrl, onClose }: { publicServerUrl: string;
           Create key
         </Button>
       </div>
-      <CliHint command={`headscale preauthkeys create --user ${userId || "<user-id>"}${reusable ? " --reusable" : ""}${ephemeral ? " --ephemeral" : ""}`} />
+      <CliHint
+        command={`headscale auth keys create ${user?.name || "<user>"} --expiry ${hours}h${reusable ? " --reusable" : ""}${ephemeral ? " --ephemeral" : ""}${deviceApproval && preapproved ? " --preapproved" : ""}`}
+      />
     </div>
   );
 }
 
 function InteractiveFlow({ publicServerUrl, onClose }: { publicServerUrl: string; onClose: () => void }) {
   const { data: users } = useUsers();
-  const [userName, setUserName] = useState("");
+  const [userId, setUserId] = useState("");
   const [authId, setAuthId] = useState("");
+  // What waits under the pasted code, looked up as soon as it looks complete.
+  const [waiting, setWaiting] = useState<{ hostname: string; kind: string } | "unknown" | null>(null);
   const register = useRegisterDevice();
   const toast = useToast();
 
+  useEffect(() => {
+    setWaiting(null);
+    const code = authId.trim();
+    if (!/hskey-[A-Za-z]+-[0-9A-Za-z-]{8,}/.test(code)) return;
+    let stale = false;
+    const timer = setTimeout(() => {
+      lookupAuthRequest(code)
+        .then((r) => !stale && setWaiting({ hostname: r.hostname, kind: r.kind }))
+        .catch(() => !stale && setWaiting("unknown"));
+    }, 400);
+    return () => {
+      stale = true;
+      clearTimeout(timer);
+    };
+  }, [authId]);
+
+  const user = (users ?? []).find((u) => u.id === userId);
+  const isSshCheck = waiting !== null && waiting !== "unknown" && waiting.kind !== "registration";
   return (
     <div className="space-y-3">
       <ol className="list-decimal space-y-1.5 pl-5 text-sm text-slate-600 dark:text-slate-300">
@@ -1075,11 +1339,27 @@ function InteractiveFlow({ publicServerUrl, onClose }: { publicServerUrl: string
           placeholder="hskey-authreq-… or https://…/register/hskey-authreq-…"
         />
       </Field>
+      {waiting === "unknown" && (
+        <p className="text-xs text-red-600">
+          Headscale knows no waiting request with this code. It may have been answered or timed out — run tailscale
+          up again for a new one.
+        </p>
+      )}
+      {waiting !== null && waiting !== "unknown" && !isSshCheck && (
+        <p className="text-xs text-emerald-700 dark:text-emerald-400">
+          ✓ The machine <strong>{waiting.hostname || "(no hostname)"}</strong> waits to be registered.
+        </p>
+      )}
+      {isSshCheck && (
+        <p className="text-xs text-amber-700 dark:text-amber-400">
+          This code belongs to an SSH check, not a registration. Answer it on the Registrations page.
+        </p>
+      )}
       <Field label="Register to user">
-        <Select value={userName} onChange={(e) => setUserName(e.target.value)}>
+        <Select value={userId} onChange={(e) => setUserId(e.target.value)}>
           <option value="">Select a user…</option>
           {(users ?? []).map((u) => (
-            <option key={u.id} value={u.name}>
+            <option key={u.id} value={u.id}>
               {userLabel(u)}
             </option>
           ))}
@@ -1089,21 +1369,22 @@ function InteractiveFlow({ publicServerUrl, onClose }: { publicServerUrl: string
         <Button onClick={onClose}>Cancel</Button>
         <Button
           variant="primary"
-          disabled={!userName || !authId}
+          disabled={!userId || !authId.trim() || isSshCheck}
           loading={register.isPending}
           onClick={() =>
             register.mutate(
-              { user: userName, authId },
+              { userId, authId: authId.trim() },
               {
                 onSuccess: (res) => {
-                  toast.success(`Registered ${res.node.givenName ?? "device"}`);
+                  toast.success(`Registered ${res.node.name || "device"}`);
                   onClose();
                 },
                 onError: (e) =>
                   toast.error(
                     "Registration failed",
-                    errorText(e) +
-                      " — the code may have expired; ask the user to re-run tailscale up.",
+                    e instanceof ApiError && e.status === 404
+                      ? "No waiting request with that code: it was answered already or timed out. Ask the user to run tailscale up again."
+                      : errorText(e),
                   ),
               },
             )
@@ -1112,7 +1393,7 @@ function InteractiveFlow({ publicServerUrl, onClose }: { publicServerUrl: string
           Register device
         </Button>
       </div>
-      <CliHint command={`headscale auth register --user ${userName || "<user>"} --auth-id ${authId || "<auth-id>"}`} />
+      <CliHint command={`headscale auth register <auth-id> ${user?.name || "<user>"}`} />
     </div>
   );
 }

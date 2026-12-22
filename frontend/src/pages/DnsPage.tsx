@@ -1,4 +1,4 @@
-// DNS: read-only config display (from the optional config.yaml mount) and
+// DNS: read-only config display (from headscale's own GET /config) and
 // the editable extra-records file (headscale hot-reloads it — no restart).
 
 import { useEffect, useState, type ReactNode } from "react";
@@ -38,10 +38,11 @@ export function DnsPage() {
 
       <div className="mb-4">
         <CapabilityNotice level="config-only">
-          Headscale v0.29 has no DNS API. Settings below are read from the mounted{" "}
-          <Code>config.yaml</Code> (if provided); extra records are editable when{" "}
-          <Code>dns.extra_records_path</Code> is mounted — headscale hot-reloads that file, no
-          restart needed.
+          Headscale's DNS settings live in its configuration file; they are shown here as headscale reports
+          them and change only there. Extra records are editable when the file behind{" "}
+          <Code>dns.extra_records_path</Code> is mounted — headscale hot-reloads that file, no restart needed.
+          Headscale 0.30 refuses to start with an extra records file that is not valid, so only save what you
+          have checked.
         </CapabilityNotice>
       </div>
 
@@ -70,25 +71,8 @@ function ConfigRow({ label, keyName, children }: { label: string; keyName: strin
 }
 
 function ConfigCard({ data }: { data: ReturnType<typeof useDns>["data"] }) {
-  if (!data?.configMounted) {
-    return (
-      <Card title="DNS configuration">
-        <EmptyState title="Config not mounted">
-          <p>
-            Mount headscale's <Code>config.yaml</Code> read-only into the Head-Control container and
-            set <Code>HEADSCALE_CONFIG_PATH</Code> to display MagicDNS, base domain and nameserver
-            settings here.
-          </p>
-          <p className="mt-2">
-            Relevant keys: <Code>dns.magic_dns</Code>, <Code>dns.base_domain</Code>,{" "}
-            <Code>dns.nameservers.global</Code>, <Code>dns.nameservers.split</Code>,{" "}
-            <Code>dns.search_domains</Code>, <Code>dns.override_local_dns</Code>,{" "}
-            <Code>dns.extra_records</Code>, <Code>dns.extra_records_path</Code>
-          </p>
-        </EmptyState>
-      </Card>
-    );
-  }
+  // The settings come from headscale itself (GET /config); nothing is mounted.
+  if (!data) return null;
   if (data.configError) {
     return (
       <Card title="DNS configuration">
@@ -187,7 +171,7 @@ function RecordsCard({ data }: { data: ReturnType<typeof useDns>["data"] }) {
     seen.add(k);
   }
 
-  const tailnetIps = [...new Set((nodes ?? []).flatMap((n) => n.ipAddresses ?? []))];
+  const tailnetIps = [...new Set((nodes ?? []).flatMap((n) => n.addresses ?? []))];
 
   const doSave = (force = false) =>
     save.mutate(

@@ -45,16 +45,29 @@ function StatusBanner() {
   if (!hs.reachable) {
     tone = "red";
     text = `Headscale is unreachable at ${meta.headscaleUrl}${hs.lastError ? ` — ${hs.lastError}` : ""}`;
+  } else if (!hs.supported && hs.supportNote && hs.lastError === hs.supportNote) {
+    // A headscale without the API this Head-Control speaks: nothing works,
+    // and the note says which version to use instead.
+    tone = "red";
+    text = hs.supportNote;
   } else if (!hs.apiKeyValid) {
     tone = "red";
     text =
-      "Headscale rejected this server's API key. Create a new one with `headscale apikeys create`, update HEADSCALE_API_KEY, and restart Head-Control.";
-  } else if (!hs.databaseOk) {
+      hs.lastError && !/API key/i.test(hs.lastError)
+        ? `Head-Control cannot use headscale's API: ${hs.lastError}`
+        : "Headscale rejected this server's API key. Create a new one with `headscale api keys create`, update HEADSCALE_API_KEY, and restart Head-Control.";
+  } else if (!hs.healthy || !hs.databaseOk) {
     tone = "red";
-    text = "Headscale reports its database is unreachable.";
+    text = hs.lastError || "Headscale reports it is not healthy.";
   } else if (!hs.supported && hs.supportNote) {
     tone = "yellow";
     text = hs.supportNote;
+  } else if (hs.warnings.length > 0) {
+    // Headscale's own warnings, e.g. a policy file it refused. They never
+    // make the server unhealthy, but an admin should see them.
+    tone = "yellow";
+    const more = hs.warnings.length - 1;
+    text = `Headscale warning: ${hs.warnings[0].message}${more > 0 ? ` (and ${more} more — see Settings)` : ""}`;
   }
   if (!tone) return null;
   return (
@@ -76,7 +89,7 @@ export function Layout({ children }: { children: ReactNode }) {
   const { data: meta } = useMeta();
   const navigate = useNavigate();
   const hs = meta?.headscale;
-  const healthy = !!hs && hs.reachable && hs.apiKeyValid && hs.databaseOk;
+  const healthy = !!hs && hs.reachable && hs.apiKeyValid && hs.healthy && hs.databaseOk;
 
   const logout = async () => {
     try {

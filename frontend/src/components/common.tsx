@@ -2,7 +2,8 @@
 // confirm dialogs, show-once secret modal.
 
 import { useState, type ReactNode } from "react";
-import { useConfirmPolicyReload } from "../api/queries";
+import { policyInvalid } from "../api/client";
+import { useReloadPolicy } from "../api/queries";
 import { Badge, Button, Checkbox, Modal, cn, useToast } from "./ui";
 
 export function CopyButton({ text, label }: { text: string; label?: string }) {
@@ -157,7 +158,7 @@ export function ConfirmDialog({
   );
 }
 
-/** Show-once secret modal (pre-auth keys, API keys). */
+/** Show-once secret modal (auth keys, API keys). */
 export function SecretModal({
   title,
   secret,
@@ -223,32 +224,68 @@ export function errorText(err: unknown): string {
 }
 
 /**
- * File-mode notice: Head-Control wrote the policy file but headscale has not
- * been told to reload it, so the previous policy is still enforced. Headscale
- * cannot report which policy it has loaded, so the admin confirms by hand.
+ * The text of a failed policy save or check. A policy headscale refused is
+ * spelled out: each problem with its line, each failed test with what was
+ * expected. Anything else is the error's own message.
+ */
+export function policyErrorText(err: unknown): string {
+  const d = policyInvalid(err);
+  if (!d || d.policyErrors.length + d.failedTests.length === 0) return errorText(err);
+  const lines = d.policyErrors.map((e) => (e.line ? `Line ${e.line}: ${e.message}` : e.message));
+  if (d.policyErrorCount > d.policyErrors.length) {
+    lines.push(`… and ${d.policyErrorCount - d.policyErrors.length} more problems`);
+  }
+  for (const t of d.failedTests) {
+    const where = t.line ? `Line ${t.line}: ` : "";
+    const who = t.user ? ` as ${t.user}` : "";
+    lines.push(`${where}${t.kind === "ssh" ? "SSH test" : "Test"} failed: ${t.src} → ${t.dst}${who} should be ${t.want}, is ${t.got}`);
+  }
+  if (d.failedTestCount > d.failedTests.length) {
+    lines.push(`… and ${d.failedTestCount - d.failedTests.length} more failed tests`);
+  }
+  if (d.testsNotRun > 0) lines.push(`${d.testsNotRun} tests were not run because the policy has problems`);
+  return lines.join("\n");
+}
+
+/**
+ * File-mode notice: the policy file on disk is not the policy in force.
+ * Headscale watches the file, so this normally clears by itself; it stays
+ * when headscale refused the file or reads a different one. Asking for the
+ * reload gives the answer: in force, or why not.
  */
 export function PolicyReloadPending() {
-  const confirm = useConfirmPolicyReload();
+  const reload = useReloadPolicy();
   const toast = useToast();
   return (
     <div className="font-medium">
-      <p>
-        ⚠ Headscale has not reloaded the policy file yet — it is still enforcing the previous policy.
-      </p>
+      <p>⚠ The policy file differs from the policy headscale enforces.</p>
       <p className="mt-1 font-normal">
-        Reload it with <Code>docker kill -s HUP headscale</Code> (or restart headscale), then confirm:
+        Headscale has not read the file yet, or it refused it and keeps the last valid policy. Reloading tells you
+        which.
       </p>
       <Button
         className="mt-2"
-        loading={confirm.isPending}
+        loading={reload.isPending}
         onClick={() =>
-          confirm.mutate(undefined, {
-            onSuccess: () => toast.success("Marked as reloaded"),
-            onError: (e) => toast.error("Could not update the reload status", errorText(e)),
+          reload.mutate(undefined, {
+            onSuccess: (state) =>
+              state.reloadPending
+                ? toast.error(
+                    "Headscale still serves another policy",
+                    `It reads ${state.path || "its own policy file"}; check that POLICY_FILE_PATH is that same file.`,
+                  )
+                : toast.success("Headscale reloaded the policy file"),
+            onError: (e) => {
+              const first = policyInvalid(e)?.policyErrors[0];
+              toast.error(
+                "Headscale refused the policy file",
+                first ? `${first.line ? `Line ${first.line}: ` : ""}${first.message}` : errorText(e),
+              );
+            },
           })
         }
       >
-        I've reloaded headscale
+        Reload policy now
       </Button>
     </div>
   );

@@ -27,7 +27,7 @@ export const AUTOGROUPS: Array<{ value: string; sides: Side[]; hint: string }> =
   { value: "autogroup:tagged", sides: ["src", "dst"], hint: "all tagged devices" },
   { value: "autogroup:self", sides: ["dst"], hint: "the connecting user's own devices" },
   { value: "autogroup:internet", sides: ["dst"], hint: "the internet, via exit nodes" },
-  { value: "autogroup:danger-all", sides: ["src"], hint: "ALL IPs, tailnet or not (0.29 replacement for *)" },
+  { value: "autogroup:danger-all", sides: ["src"], hint: "ALL IPs, tailnet or not (what * meant before headscale 0.29)" },
 ];
 
 export const PROTOCOLS: Array<{ value: string; label: string; ports: boolean }> = [
@@ -165,7 +165,7 @@ export function buildOptions(ctx: SelectorContext, side: Side): SelectorOption[]
     value: "*",
     kind: "wildcard",
     hint: side === "src" ? "every tailnet address" : "every destination",
-    warn: side === "src" ? 'Since 0.29 "*" matches only tailnet addresses; use autogroup:danger-all for all IPs' : undefined,
+    warn: side === "src" ? '"*" matches only tailnet addresses; use autogroup:danger-all for all IPs' : undefined,
   });
   return out;
 }
@@ -176,7 +176,7 @@ export function validateSelector(selector: string, side: Side, ctx: SelectorCont
   switch (classify(s, ctx.hosts)) {
     case "wildcard":
       return side === "src"
-        ? { level: "warn", text: 'Since headscale 0.29, "*" as a source matches only tailnet addresses — use autogroup:danger-all to match all IPs.' }
+        ? { level: "warn", text: '"*" as a source matches only tailnet addresses — use autogroup:danger-all to match all IPs.' }
         : null;
     case "autogroup": {
       const a = AUTOGROUPS.find((x) => x.value === s);
@@ -309,7 +309,7 @@ export function validateRule(f: RuleForm, ctx: SelectorContext): Issue[] {
     }
   }
   if (f.proto === "icmp") {
-    issues.push({ level: "warn", field: "proto", text: '"icmp" matches ICMPv4 only since 0.29 — add a second rule with ipv6-icmp for IPv6.' });
+    issues.push({ level: "warn", field: "proto", text: '"icmp" matches ICMPv4 only — add a second rule with ipv6-icmp for IPv6.' });
   }
   if (f.name.length > 120) issues.push({ level: "error", field: "name", text: "name is limited to 120 characters" });
   return issues;
@@ -902,9 +902,27 @@ export function ruleToHuJson(r: { proto?: string; src: string[]; dst: string[] }
 
 // ---- validation for the other policy sections ----
 
-/** SSH, nodeAttrs and approver pickers accept a subset of selectors. */
+/**
+ * SSH, nodeAttrs and approver pickers accept a subset of selectors.
+ * Headscale 0.30 refuses autogroup:member as an SSH destination (as
+ * Tailscale does): the destination is autogroup:self, tags or a user.
+ */
 export const SSH_SRC_AUTOGROUPS = ["autogroup:member", "autogroup:tagged"];
-export const SSH_DST_AUTOGROUPS = ["autogroup:member", "autogroup:tagged", "autogroup:self"];
+export const SSH_DST_AUTOGROUPS = ["autogroup:tagged", "autogroup:self"];
+/** Who may own a tag besides users and groups: other tags and these. */
+export const TAG_OWNER_AUTOGROUPS = ["autogroup:member", "autogroup:tagged"];
+
+/**
+ * An SSH "check" rule makes a person re-authenticate, so headscale 0.30
+ * refuses sources that are no person: tags and autogroup:tagged.
+ */
+export function sshCheckSourceIssue(action: string, src: string[]): Issue | null {
+  if (action !== "check") return null;
+  const bad = src.find((s) => s.trim().startsWith("tag:") || s.trim() === "autogroup:tagged");
+  return bad
+    ? { level: "error", text: `a "check" rule cannot have ${bad} as a source — use users or groups, or the action "accept"` }
+    : null;
+}
 export const NODEATTR_AUTOGROUPS = ["autogroup:member", "autogroup:tagged"];
 
 export const NODE_ATTRIBUTES: Array<{ value: string; hint: string }> = [
@@ -953,10 +971,16 @@ export function restrictOptions(opts: SelectorOption[], kinds: SelectorKind[], a
   return opts.filter((o) => (o.kind === "autogroup" ? autogroups.includes(o.value) : kinds.includes(o.kind)));
 }
 
-/** A grant "ip" entry: "*", "443", "22,80-90", "tcp:443", "icmp:*", "6:443". */
+/**
+ * A grant "ip" entry: "*", "443", "80-90", "tcp:443", "icmp:*", "6:443".
+ * Headscale 0.30 takes one port or one range per entry.
+ */
 export function validateGrantIp(raw: string): Issue | null {
   const s = raw.trim();
   if (s === "*") return null;
+  if (s.includes(",")) {
+    return { level: "error", text: 'one port or range per entry — add "tcp:80" and "tcp:443" as two entries instead of "tcp:80,443"' };
+  }
   const i = s.indexOf(":");
   if (i < 0) {
     const p = parsePorts(s);

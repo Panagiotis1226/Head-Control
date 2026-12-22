@@ -11,7 +11,7 @@ import { ApiError } from "../../api/client";
 import { useNodes, usePolicyModel, useSavePolicyModel, useUsers } from "../../api/queries";
 import type { PolicyModel } from "../../api/types";
 import { PageHeader } from "../../components/Layout";
-import { ConfirmDialog, PolicyReloadPending, errorText } from "../../components/common";
+import { ConfirmDialog, PolicyReloadPending, errorText, policyErrorText } from "../../components/common";
 import { Badge, Button, Input, Modal, cn, useToast } from "../../components/ui";
 import { GroupsTab, HostsTab, TagOwnersTab } from "./DefinitionsTabs";
 import { PolicySections } from "./PolicySections";
@@ -84,7 +84,7 @@ export function AclsBetaPage() {
 
   const ctx = useMemo<SelectorContext>(() => {
     const nodeTags = new Map<string, number>();
-    for (const n of nodes ?? []) for (const t of n.tags ?? []) nodeTags.set(t, (nodeTags.get(t) ?? 0) + 1);
+    for (const n of nodes ?? []) for (const t of n.owner?.tags ?? []) nodeTags.set(t, (nodeTags.get(t) ?? 0) + 1);
     return { users: users ?? [], nodeTags, groups: draft.groups, tagOwners: draft.tagOwners, hosts: draft.hosts };
   }, [users, nodes, draft.groups, draft.tagOwners, draft.hosts]);
 
@@ -112,7 +112,7 @@ export function AclsBetaPage() {
           setSaveOpen(false);
           return;
         }
-        setSaveError(e instanceof ApiError ? e.headscaleMessage || e.message : errorText(e));
+        setSaveError(policyErrorText(e));
         toast.error("Save failed", errorText(e));
       },
     });

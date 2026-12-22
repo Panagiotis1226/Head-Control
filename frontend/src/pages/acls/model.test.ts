@@ -7,6 +7,7 @@ import {
   setField,
   validateCheckPeriod,
   validateGrantIp,
+  sshCheckSourceIssue,
   validateTestTarget,
   diffDraft,
   draftFromModel,
@@ -369,12 +370,20 @@ describe("other sections in the draft", () => {
 
 describe("section validators", () => {
   it("grant ip entries", () => {
-    for (const ok of ["*", "443", "22,80-90", "tcp:443", "udp:53", "icmp:*", "6:443"]) expect(validateGrantIp(ok), ok).toBeNull();
+    for (const ok of ["*", "443", "80-90", "tcp:443", "udp:53", "icmp:*", "6:443"]) expect(validateGrantIp(ok), ok).toBeNull();
     for (const bad of ["quic:443", "tcp:", "tcp:70000", "a:b:c"]) expect(validateGrantIp(bad)?.level, bad).toBe("error");
+    // headscale 0.30: one port or range per entry.
+    for (const bad of ["22,80-90", "tcp:80,443"]) expect(validateGrantIp(bad)?.level, bad).toBe("error");
   });
   it("ssh check periods", () => {
     for (const ok of ["", "always", "12h", "30m", "1h30m", "168h"]) expect(validateCheckPeriod(ok), ok).toBeNull();
     for (const bad of ["12", "1d", "169h", "soon"]) expect(validateCheckPeriod(bad)?.level, bad).toBe("error");
+  });
+  it("ssh check rules need people as sources", () => {
+    expect(sshCheckSourceIssue("check", ["group:admins", "alice@"])).toBeNull();
+    expect(sshCheckSourceIssue("accept", ["tag:ci", "autogroup:tagged"])).toBeNull();
+    expect(sshCheckSourceIssue("check", ["alice@", "tag:ci"])?.level).toBe("error");
+    expect(sshCheckSourceIssue("check", ["autogroup:tagged"])?.level).toBe("error");
   });
   it("test targets need a port", () => {
     expect(validateTestTarget("tag:web:443")).toBeNull();

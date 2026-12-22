@@ -166,6 +166,20 @@ func Validate(in *Input) error {
 				}
 				continue
 			}
+			// Headscale 0.30: a tag may be owned by other tags, and by every
+			// user-owned or every tagged device.
+			if strings.HasPrefix(o, "tag:") {
+				if !tagKeyRe.MatchString(o) {
+					return verr(op, "invalid tag reference %q", o)
+				}
+				continue
+			}
+			if o == "autogroup:member" || o == "autogroup:tagged" {
+				continue
+			}
+			if strings.HasPrefix(o, "autogroup:") {
+				return verr(op, "only autogroup:member and autogroup:tagged can own a tag, not %q", o)
+			}
 			if err := checkUser(op, o); err != nil {
 				return err
 			}

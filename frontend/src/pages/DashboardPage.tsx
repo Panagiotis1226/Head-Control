@@ -8,7 +8,7 @@ import type { Node } from "../api/types";
 import { PageHeader } from "../components/Layout";
 import { Code } from "../components/common";
 import { Badge, Card, EmptyState, cn } from "../components/ui";
-import { relativeTime, subnetRoutesOf } from "../lib/format";
+import { nodeLabel, relativeTime, subnetRoutesOf } from "../lib/format";
 
 export function DashboardPage() {
   const { data: overview, isLoading } = useOverview();
@@ -37,12 +37,12 @@ export function DashboardPage() {
             <StatTile to="/users" value={overview.users} label="Users" />
             <StatTile
               to="/keys"
-              value={overview.preAuthKeys.active}
-              label="Active pre-auth keys"
+              value={overview.authKeys.active}
+              label="Active auth keys"
               badge={
-                overview.preAuthKeys.expiringSoon > 0 ? (
+                overview.authKeys.expiringSoon > 0 ? (
                   <Badge tone="yellow">
-                    {overview.preAuthKeys.expiringSoon} expiring ≤14d
+                    {overview.authKeys.expiringSoon} expiring ≤14d
                   </Badge>
                 ) : undefined
               }
@@ -62,6 +62,14 @@ export function DashboardPage() {
                 ) : undefined
               }
             />
+            {meta?.capabilities.deviceApproval && (
+              <StatTile
+                to="/machines?approval=pending"
+                value={overview.nodes.pendingApproval}
+                label="Devices waiting for approval"
+                tone={overview.nodes.pendingApproval > 0 ? "yellow" : "default"}
+              />
+            )}
             <StatTile
               to="/routes"
               value={overview.pendingRouteApprovals}
@@ -185,7 +193,7 @@ function NodeLink({ node }: { node: Node }) {
       to={`/machines/${node.id}`}
       className="font-medium text-slate-900 hover:underline dark:text-slate-100"
     >
-      {node.givenName || node.name || node.id}
+      {nodeLabel(node)}
     </Link>
   );
 }
@@ -204,7 +212,7 @@ function attentionItems(nodes: Node[]): AttentionItem[] {
     }
   }
   for (const [prefix, routers] of routersByPrefix) {
-    if (routers.length === 1 && !routers[0].online) {
+    if (routers.length === 1 && !routers[0].connectedToControl) {
       const n = routers[0];
       items.push({
         key: `sole-router:${prefix}`,

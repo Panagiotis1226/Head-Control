@@ -288,8 +288,9 @@ func TestLCS(t *testing.T) {
 
 func TestValidate(t *testing.T) {
 	ok := &Input{
-		Groups:    map[string][]string{"group:eng": {"alice@", "bob@example.com"}},
-		TagOwners: map[string][]string{"tag:web": {"group:eng", "carol@"}},
+		Groups: map[string][]string{"group:eng": {"alice@", "bob@example.com"}},
+		// Headscale 0.30: tags and two autogroups may own a tag too.
+		TagOwners: map[string][]string{"tag:web": {"group:eng", "carol@"}, "tag:ci": {"tag:web", "autogroup:member", "autogroup:tagged"}},
 		Hosts:     map[string]string{"db1": "10.0.0.5/32", "v6": "fd7a:115c:a1e0::1"},
 		Rules: []InputRule{
 			{Action: "accept", Proto: "tcp", Src: []string{"group:eng"}, Dst: []string{"tag:web:443", "db1:22-25", "fd7a:115c:a1e0::2:22", "*:*"}, Enabled: true},
@@ -307,7 +308,9 @@ func TestValidate(t *testing.T) {
 		{"groups[eng]", &Input{Groups: map[string][]string{"eng": {"a@"}}}},
 		{"groups[group:eng][0]", &Input{Groups: map[string][]string{"group:eng": {"alice"}}}},
 		{"tagOwners[web]", &Input{TagOwners: map[string][]string{"web": {"a@"}}}},
-		{"tagOwners[tag:web][0]", &Input{TagOwners: map[string][]string{"tag:web": {"tag:other"}}}},
+		{"tagOwners[tag:web][0]", &Input{TagOwners: map[string][]string{"tag:web": {"autogroup:admin"}}}},
+		{"tagOwners[tag:web][0]", &Input{TagOwners: map[string][]string{"tag:web": {"tag:"}}}},
+		{"tagOwners[tag:web][0]", &Input{TagOwners: map[string][]string{"tag:web": {"somebody"}}}},
 		{"hosts[db 1]", &Input{Hosts: map[string]string{"db 1": "10.0.0.1"}}},
 		{"hosts[db1]", &Input{Hosts: map[string]string{"db1": "not-an-ip"}}},
 		{"rules[0].action", &Input{Rules: []InputRule{{Action: "deny", Src: []string{"a@"}, Dst: []string{"*:*"}}}}},

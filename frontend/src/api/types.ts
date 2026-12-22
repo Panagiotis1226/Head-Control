@@ -1,80 +1,169 @@
-// Types mirroring the Head-Control backend API (which mirrors headscale
-// v0.29.3). All uint64 IDs are strings — never parse them to numbers.
+// Types mirroring the Head-Control backend API, which passes headscale 0.30's
+// own objects through (API /api/headscale/v0). IDs are strings — never parse
+// them to numbers.
+
+/** The user that owns a node or key. */
+export interface OwnerUser {
+  id: string;
+  name: string;
+  loginName: string;
+  displayName: string;
+  email: string;
+}
+
+/** Who owns a node or key: one user, or tags. Exactly one side is set. */
+export interface Owner {
+  user: OwnerUser | null;
+  tags: string[];
+}
+
+export interface UserRef {
+  id: string;
+  loginName: string;
+}
+
+export interface NodeRef {
+  id: string;
+  name: string;
+}
 
 export interface User {
   id: string;
   name: string;
-  createdAt?: string;
-  displayName?: string;
-  email?: string;
-  providerId?: string;
-  provider?: string;
-  profilePicUrl?: string;
+  loginName: string;
+  displayName: string;
+  email: string;
+  profilePicUrl: string;
+  provider: "local" | "oidc" | string;
+  providerId: string;
+  nodeCount: number;
+  nodes: NodeRef[];
+  created: string;
 }
 
-export interface PreAuthKey {
-  user?: User;
+export type KeyState = "valid" | "used" | "expired" | "revoked";
+
+/**
+ * A key a machine joins the tailnet with (headscale 0.29: pre-auth key). A
+ * key is one user's or for tags. Revoking keeps the record, marked revoked,
+ * until headscale removes it (`removal`).
+ */
+export interface AuthKey {
   id: string;
   key?: string; // full secret ONLY in the create response
-  reusable: boolean;
-  ephemeral: boolean;
+  prefix: string;
+  description: string;
+  owner: Owner;
+  createdBy: UserRef | null;
+  state: KeyState | string;
   used: boolean;
-  expiration?: string;
-  createdAt?: string;
-  aclTags?: string[];
+  firstUsed: string | null;
+  reusable: boolean;
+  preapproved: boolean;
+  ephemeral: boolean;
+  expiry: string | null;
+  created: string | null;
+  revoked: string | null;
+  removal: string | null;
 }
 
-export type RegisterMethod =
-  | "REGISTER_METHOD_UNSPECIFIED"
-  | "REGISTER_METHOD_AUTH_KEY"
-  | "REGISTER_METHOD_CLI"
-  | "REGISTER_METHOD_OIDC";
+export type RegisterMethod = "authKey" | "cli" | "oidc" | "";
 
+/**
+ * A machine. `name` is its name in the tailnet, `hostname` what it reports
+ * about itself. `advertisedRoutes` is what it offers, `enabledRoutes` what is
+ * approved, `servingRoutes` what it serves right now.
+ */
 export interface Node {
   id: string;
-  machineKey?: string;
-  nodeKey?: string;
-  discoKey?: string;
-  ipAddresses?: string[];
-  name?: string;
-  user?: User;
-  lastSeen?: string;
-  expiry?: string;
-  preAuthKey?: PreAuthKey;
-  createdAt?: string;
-  registerMethod?: RegisterMethod;
-  givenName?: string;
-  online: boolean;
-  approvedRoutes?: string[];
-  availableRoutes?: string[];
-  subnetRoutes?: string[];
-  tags?: string[];
+  name: string;
+  hostname: string;
+  fqdn: string;
+  owner: Owner;
+  addresses: string[];
+  connectedToControl: boolean;
+  lastSeen: string | null;
+  expiry: string | null;
+  expired: boolean;
+  created: string;
+  clientVersion: string;
+  updateAvailable: boolean;
+  os: string;
+  enabledRoutes: string[];
+  advertisedRoutes: string[];
+  servingRoutes: string[];
+  ephemeral: boolean;
+  /** Device approval; only matters when headscale asks for it. */
+  approved: boolean;
+  registerMethod: RegisterMethod | string;
+  authKeyId: string | null;
+  createdBy: UserRef | null;
+  machineKey: string;
+  nodeKey: string;
+  discoKey: string;
+  attributes: Record<string, string>;
+  /**
+   * Changes when the owner, tags, routes, name, expiry or approval change.
+   * Sent back with a write, it makes the write fail (409) when the node
+   * changed since it was loaded.
+   */
+  revision: string;
+  /** Checks of headscale the node fails, e.g. a name that is not valid. */
+  problems: string[];
 }
 
 export interface ApiKey {
   id: string;
+  key?: string; // full secret ONLY in the create response
   prefix: string;
-  expiration?: string;
-  createdAt?: string;
-  lastSeen?: string;
+  owner: Owner | null;
+  state: KeyState | string;
+  expiry: string | null;
+  created: string | null;
+  lastSeen: string | null;
+  revoked: string | null;
+  removal: string | null;
+}
+
+/** What a machine waits for an answer to, looked up by its auth ID. */
+export interface AuthRequest {
+  id: string;
+  kind: "registration" | "sshCheck" | string;
+  hostname: string;
+  source: NodeRef | null;
+  destination: NodeRef | null;
+}
+
+/** What deleting a user removed, or with a dry run what it would remove. */
+export interface DeletedUser {
+  nodes: NodeRef[];
+  authKeyCount: number;
+  apiKeyCount: number;
+  expect: string;
+}
+
+/** A warning of headscale's health check, e.g. a policy file it refused. */
+export interface HealthMessage {
+  code: string;
+  message: string;
+  details: Record<string, unknown>;
 }
 
 export interface HeadscaleStatus {
   reachable: boolean;
   apiKeyValid: boolean;
+  healthy: boolean;
   databaseOk: boolean;
+  warnings: HealthMessage[];
   version?: string;
   supported: boolean;
   supportNote?: string;
+  deviceApproval: boolean;
+  keyId?: string;
+  keyExpiry?: string;
   latencyMs: number;
   checkedAt?: string;
   lastError?: string;
-}
-
-export interface DockerStatus {
-  reachable: boolean;
-  containerName?: string;
-  error?: string;
 }
 
 export interface Meta {
@@ -87,10 +176,11 @@ export interface Meta {
     policyFileMounted: boolean;
     extraRecords: boolean;
     extraRecordsWritable: boolean;
-    configView: boolean;
-    docker: boolean;
+    /** headscale runs with node.device_approval: new devices wait for an admin. */
+    deviceApproval: boolean;
   };
-  docker?: DockerStatus | null;
+  /** ID of the API key Head-Control itself uses, as headscale reports it. */
+  uiApiKeyId: string;
   uiApiKeyPrefix: string;
   /**
    * Address logins arrived from carrying X-Forwarded-For while TRUSTED_PROXIES
@@ -102,9 +192,9 @@ export interface Meta {
 }
 
 export interface Overview {
-  nodes: { total: number; online: number; expired: number; expiringSoon: number };
+  nodes: { total: number; online: number; expired: number; expiringSoon: number; pendingApproval: number };
   users: number;
-  preAuthKeys: { active: number; expiringSoon: number };
+  authKeys: { active: number; expiringSoon: number };
   apiKeys: { total: number; expiringSoon: number; uiKeyExpiring: boolean };
   pendingRouteApprovals: number;
   recentAudit: AuditEntry[] | null;
@@ -124,16 +214,20 @@ export interface AuditEntry {
 }
 
 export interface PolicyState {
+  /** The policy in force. In file mode: the last valid file headscale read. */
   policy: string;
   /** Hash of `policy`; sent back as baseHash so a stale save is refused. */
   hash: string;
   updatedAt?: string;
-  mode: "unknown" | "database" | "file";
+  /** As headscale reports it. */
+  mode: "database" | "file";
+  /** Where headscale reads the policy file from, in file mode. */
+  path?: string;
   writable: boolean;
   fileMounted: boolean;
   fileWritable: boolean;
+  /** File mode: the mounted file differs from the policy in force. */
   reloadPending: boolean;
-  dockerReload: boolean;
 }
 
 export interface PolicySaveResult {
@@ -143,6 +237,35 @@ export interface PolicySaveResult {
   reloaded: boolean;
   versionId: number;
   warning?: string;
+}
+
+/** One problem headscale found in a policy; line and column are 1-based. */
+export interface PolicyError {
+  message: string;
+  line: number | null;
+  column: number | null;
+}
+
+/** One test of the policy's tests or sshTests that did not hold. */
+export interface FailedPolicyTest {
+  kind: "acl" | "ssh";
+  index: number;
+  src: string;
+  dst: string;
+  user: string | null;
+  want: string;
+  got: string;
+  line: number | null;
+  column: number | null;
+}
+
+/** The details of a policy_invalid error. Lists are capped; counts are not. */
+export interface PolicyInvalidDetails {
+  policyErrors: PolicyError[];
+  policyErrorCount: number;
+  failedTests: FailedPolicyTest[];
+  failedTestCount: number;
+  testsNotRun: number;
 }
 
 export interface PolicyVersion {
@@ -245,7 +368,6 @@ export interface DnsConfigView {
 export interface DnsState {
   recordsEnabled: boolean;
   recordsWritable: boolean;
-  configMounted: boolean;
   records?: DnsRecord[];
   recordsHash?: string;
   config?: DnsConfigView;
@@ -265,13 +387,19 @@ export interface Handoff {
 // The backend's error envelope.
 export interface ApiErrorBody {
   error: {
+    /** Head-Control's own code, or headscale's (name_taken, policy_invalid, ...). */
     code: string;
     message: string;
-    headscaleMessage?: string;
-    grpcCode?: number;
+    headscaleCode?: string;
+    headscaleStatus?: number;
+    /** Request fields headscale refused. */
+    fields?: { location: string; message: string }[];
+    /** headscale's detail object for the code. */
+    details?: Record<string, unknown>;
+    requestId?: string;
   };
-  // 409 route conflicts also carry the fresh node:
+  // 409 conflicts on a node carry the node as it is now:
   node?: Node;
-  // DNS conflicts carry the current file state; policy-model conflicts the current model:
-  current?: { records: DnsRecord[]; hash: string } | PolicyModel;
+  // DNS conflicts carry the current file state; policy conflicts the current state or model:
+  current?: { records: DnsRecord[]; hash: string } | PolicyModel | PolicyState;
 }

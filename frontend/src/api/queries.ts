@@ -8,10 +8,13 @@ import {
   useQueryClient,
   type UseMutationOptions,
 } from "@tanstack/react-query";
-import { del, get, post, put } from "./client";
+import { del, get, patch, post, put } from "./client";
 import type {
   ApiKey,
   AuditEntry,
+  AuthKey,
+  AuthRequest,
+  DeletedUser,
   DnsRecord,
   DnsState,
   Handoff,
@@ -24,7 +27,6 @@ import type {
   PolicyModelSaveResult,
   PolicyState,
   PolicyVersion,
-  PreAuthKey,
   User,
 } from "./types";
 
@@ -75,13 +77,11 @@ export const useUsers = () =>
 
 // ---- keys ----
 
-export const usePreAuthKeys = () =>
+export const useAuthKeys = () =>
   useQuery({
-    queryKey: ["preauthkeys"],
+    queryKey: ["authkeys"],
     queryFn: () =>
-      get<{ preAuthKeys: PreAuthKey[]; labels: Record<string, string> }>(
-        "/api/hs/preauthkeys",
-      ),
+      get<{ authKeys: AuthKey[]; labels: Record<string, string> | null }>("/api/hs/authkeys"),
     refetchInterval: 60_000,
   });
 
@@ -89,7 +89,7 @@ export const useApiKeys = () =>
   useQuery({
     queryKey: ["apikeys"],
     queryFn: () =>
-      get<{ apiKeys: ApiKey[]; uiApiKeyPrefix: string }>("/api/hs/apikeys"),
+      get<{ apiKeys: ApiKey[]; uiApiKeyId: string; uiApiKeyPrefix: string }>("/api/hs/apikeys"),
     refetchInterval: 60_000,
   });
 
@@ -180,63 +180,98 @@ export const useCreateUser = () =>
       post<{ user: User }>("/api/hs/users", v),
   );
 
-export const useRenameUser = () =>
-  useInvalidating([["users"], ["nodes"]], (v: { id: string; newName: string }) =>
-    post<{ user: User }>(`/api/hs/users/${v.id}/rename`, { newName: v.newName }),
+/** Changes the fields that are sent; "" clears display name or email. */
+export const useUpdateUser = () =>
+  useInvalidating(
+    [["users"], ["nodes"], ["authkeys"]],
+    (v: { id: string; name?: string; displayName?: string; email?: string }) => {
+      const { id, ...fields } = v;
+      return patch<{ user: User }>(`/api/hs/users/${id}`, fields);
+    },
   );
 
+/** What deleting the user would remove; nothing is removed. */
+export const previewDeleteUser = async (id: string, withNodes: boolean) =>
+  (await del<{ deleted: DeletedUser }>(`/api/hs/users/${id}?dryRun=true${withNodes ? "&withNodes=true" : ""}`))
+    .deleted;
+
+/**
+ * Deletes a user. `expect` comes from previewDeleteUser: the delete is refused
+ * when a node or key of the user came or went since that preview.
+ */
 export const useDeleteUser = () =>
-  useInvalidating([["users"], ["nodes"], ["preauthkeys"], ["overview"]], (v: { id: string }) =>
-    del<{ ok: boolean }>(`/api/hs/users/${v.id}`),
+  useInvalidating(
+    [["users"], ["nodes"], ["authkeys"], ["apikeys"], ["overview"]],
+    (v: { id: string; withNodes: boolean; expect?: string }) => {
+      const q = new URLSearchParams();
+      if (v.withNodes) q.set("withNodes", "true");
+      if (v.expect) q.set("expect", v.expect);
+      const qs = q.toString();
+      return del<{ deleted: DeletedUser }>(`/api/hs/users/${v.id}${qs ? "?" + qs : ""}`);
+    },
   );
 
-// Nodes
+// Nodes. Every write carries the revision of the node as it was shown; a
+// node that changed since answers 409 with the fresh node (see conflictNode).
 export const useRenameNode = () =>
-  useInvalidating([["nodes"]], (v: { id: string; newName: string }) =>
-    post<{ node: Node }>(`/api/hs/nodes/${v.id}/rename`, { newName: v.newName }),
+  useInvalidating([["nodes"]], (v: { id: string; newName: string; revision?: string }) =>
+    post<{ node: Node }>(`/api/hs/nodes/${v.id}/rename`, { newName: v.newName, revision: v.revision }),
   );
 
 export const useSetTags = () =>
-  useInvalidating([["nodes"]], (v: { id: string; tags: string[] }) =>
-    post<{ node: Node }>(`/api/hs/nodes/${v.id}/tags`, { tags: v.tags }),
+  useInvalidating([["nodes"]], (v: { id: string; tags: string[]; revision?: string }) =>
+    post<{ node: Node }>(`/api/hs/nodes/${v.id}/tags`, { tags: v.tags, revision: v.revision }),
   );
 
 export const useExpireNode = () =>
-  useInvalidating([["nodes"], ["overview"]], (v: { id: string; mode: "now" | "at" | "never"; expiry?: string }) =>
-    post<{ node: Node }>(`/api/hs/nodes/${v.id}/expire`, { mode: v.mode, expiry: v.expiry }),
+  useInvalidating(
+    [["nodes"], ["overview"]],
+    (v: { id: string; mode: "now" | "at" | "never"; expiry?: string; revision?: string }) =>
+      post<{ node: Node }>(`/api/hs/nodes/${v.id}/expire`, { mode: v.mode, expiry: v.expiry, revision: v.revision }),
   );
 
 export const useDeleteNode = () =>
-  useInvalidating([["nodes"], ["overview"]], (v: { id: string }) =>
-    del<{ ok: boolean }>(`/api/hs/nodes/${v.id}`),
+  useInvalidating([["nodes"], ["users"], ["overview"]], (v: { id: string; revision?: string }) =>
+    del<{ ok: boolean }>(
+      `/api/hs/nodes/${v.id}${v.revision ? "?revision=" + encodeURIComponent(v.revision) : ""}`,
+    ),
   );
 
 export const useSetRoutes = () =>
   useInvalidating(
     [["nodes"], ["overview"]],
-    (v: { id: string; approve: string[]; revoke: string[]; expectedApproved: string[] }) =>
+    (v: { id: string; approve: string[]; revoke: string[]; revision?: string }) =>
       post<{ node: Node }>(`/api/hs/nodes/${v.id}/routes`, {
         approve: v.approve,
         revoke: v.revoke,
-        expectedApproved: v.expectedApproved,
+        revision: v.revision,
       }),
   );
 
-export const useBackfillIps = () =>
-  useInvalidating([["nodes"]], (v: { confirmed: boolean }) =>
-    post<{ changes: string[]; confirmed: boolean }>(
-      `/api/hs/nodes/backfillips?confirmed=${v.confirmed}`,
-    ),
+/** Device approval: let a waiting device in, or take its approval back. */
+export const useSetApproval = () =>
+  useInvalidating([["nodes"], ["overview"]], (v: { id: string; approved: boolean; revision?: string }) =>
+    post<{ node: Node }>(`/api/hs/nodes/${v.id}/approval`, { approved: v.approved, revision: v.revision }),
   );
 
+export const useBackfillIps = () =>
+  useInvalidating([["nodes"]], () =>
+    post<{ changes: string[]; confirmed: boolean }>("/api/hs/nodes/backfillips?confirmed=true"),
+  );
+
+/** Test tool: a registration of a made-up machine, to register afterwards. */
 export const useDebugCreateNode = () =>
-  useInvalidating([["nodes"], ["overview"]], (v: { user: string; key: string; name: string; routes?: string[] }) =>
-    post<{ node: Node }>("/api/hs/debug/node", v),
+  useInvalidating([], (v: { hostname: string; routes?: string[] }) =>
+    post<{ request: AuthRequest }>("/api/hs/debug/node", v),
   );
 
 // Registration
+/** What waits under an auth ID: a registration or an SSH check. */
+export const lookupAuthRequest = async (authId: string) =>
+  (await post<{ request: AuthRequest }>("/api/hs/auth/lookup", { authId })).request;
+
 export const useRegisterDevice = () =>
-  useInvalidating([["nodes"], ["handoffs"], ["overview"]], (v: { user: string; authId: string; legacy?: boolean }) =>
+  useInvalidating([["nodes"], ["users"], ["handoffs"], ["overview"]], (v: { userId: string; authId: string }) =>
     post<{ node: Node }>("/api/hs/register", v),
   );
 
@@ -245,50 +280,44 @@ export const useAuthDecision = () =>
     post<{ ok: boolean }>(`/api/hs/auth/${v.kind}`, { authId: v.authId }),
   );
 
-// PreAuth keys
-export const useCreatePreAuthKey = () =>
+// Auth keys
+export const useCreateAuthKey = () =>
   useInvalidating(
-    [["preauthkeys"], ["overview"]],
+    [["authkeys"], ["overview"]],
     (v: {
-      user: string;
+      /** Exactly one of userId and tags. */
+      userId?: string;
+      tags?: string[];
+      description?: string;
       reusable: boolean;
       ephemeral: boolean;
-      expiration?: string;
-      aclTags?: string[];
-      label?: string;
-    }) => post<{ preAuthKey: PreAuthKey }>("/api/hs/preauthkeys", v),
+      preapproved: boolean;
+      expiry?: string;
+    }) => post<{ authKey: AuthKey }>("/api/hs/authkeys", v),
   );
 
-export const useExpirePreAuthKey = () =>
-  useInvalidating([["preauthkeys"], ["overview"]], (v: { id: string }) =>
-    post<{ ok: boolean }>("/api/hs/preauthkeys/expire", { id: v.id }),
-  );
-
-export const useDeletePreAuthKey = () =>
-  useInvalidating([["preauthkeys"], ["overview"]], (v: { id: string }) =>
-    del<{ ok: boolean }>(`/api/hs/preauthkeys/${v.id}`),
+/** Stops the key from working at once; the record stays, marked revoked. */
+export const useRevokeAuthKey = () =>
+  useInvalidating([["authkeys"], ["overview"]], (v: { id: string }) =>
+    del<{ ok: boolean }>(`/api/hs/authkeys/${v.id}`),
   );
 
 export const useSetKeyLabel = () =>
-  useInvalidating([["preauthkeys"]], (v: { id: string; label: string }) =>
+  useInvalidating([["authkeys"]], (v: { id: string; label: string }) =>
     put<{ ok: boolean }>(`/api/keylabels/${v.id}`, { label: v.label }),
   );
 
 // API keys
 export const useCreateApiKey = () =>
-  useInvalidating([["apikeys"], ["overview"]], (v: { expiration?: string }) =>
-    post<{ apiKey: string }>("/api/hs/apikeys", v),
+  useInvalidating([["apikeys"], ["overview"]], (v: { expiry?: string }) =>
+    post<{ apiKey: ApiKey }>("/api/hs/apikeys", v),
   );
 
-export const useExpireApiKey = () =>
-  useInvalidating([["apikeys"], ["overview"]], (v: { prefix?: string; id?: string; confirmSelfLockout?: boolean }) =>
-    post<{ ok: boolean }>("/api/hs/apikeys/expire", v),
-  );
-
-export const useDeleteApiKey = () =>
-  useInvalidating([["apikeys"], ["overview"]], (v: { prefix: string; confirmSelfLockout?: boolean }) =>
+/** headscale refuses the key from its next request on; the record stays. */
+export const useRevokeApiKey = () =>
+  useInvalidating([["apikeys"], ["overview"]], (v: { id: string; confirmSelfLockout?: boolean }) =>
     del<{ ok: boolean }>(
-      `/api/hs/apikeys/${encodeURIComponent(v.prefix)}${v.confirmSelfLockout ? "?confirmSelfLockout=true" : ""}`,
+      `/api/hs/apikeys/${encodeURIComponent(v.id)}${v.confirmSelfLockout ? "?confirmSelfLockout=true" : ""}`,
     ),
   );
 
@@ -306,9 +335,14 @@ export const useSavePolicyModel = () =>
     put<PolicyModelSaveResult>("/api/policy/model", v),
   );
 
-/** File mode: the admin reloaded headscale by hand; clears "reload pending". */
-export const useConfirmPolicyReload = () =>
-  useInvalidating([["policy"], ["policy-model"]], () => post<{ ok: boolean }>("/api/policy/reload-confirmed"));
+/**
+ * Asks headscale to read its policy again. In file mode this puts a file
+ * changed by hand in force, or says why headscale refuses it (policy_invalid).
+ */
+export const useReloadPolicy = () =>
+  useInvalidating([["policy"], ["policy-model"], ["policy-versions"], ["meta"]], () =>
+    post<PolicyState>("/api/policy/reload"),
+  );
 
 // Sessions
 /** Ends every login session on every device, including this one. */

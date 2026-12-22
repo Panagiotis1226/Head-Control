@@ -1,27 +1,41 @@
 // Users: table with avatars, provider badges and machine counts, plus
-// create / rename / delete flows with policy-awareness warnings.
+// create / edit / delete flows with policy-awareness warnings. Deleting shows
+// what headscale would remove before anything is removed.
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
+import { ApiError } from "../api/client";
 import {
+  previewDeleteUser,
   useCreateUser,
   useDeleteUser,
-  useNodes,
   usePolicy,
-  usePreAuthKeys,
-  useRenameUser,
+  useUpdateUser,
   useUsers,
 } from "../api/queries";
-import type { User } from "../api/types";
+import type { DeletedUser, NodeRef, User } from "../api/types";
 import { PageHeader } from "../components/Layout";
 import {
   CapabilityNotice,
   CliHint,
-  ConfirmDialog,
+  Code,
   CopyButton,
   errorText,
 } from "../components/common";
-import { Badge, Button, EmptyState, Field, Input, Modal, RowMenu, Table, Td, Th, useToast } from "../components/ui";
+import {
+  Badge,
+  Button,
+  Checkbox,
+  EmptyState,
+  Field,
+  Input,
+  Modal,
+  RowMenu,
+  Table,
+  Td,
+  Th,
+  useToast,
+} from "../components/ui";
 import { relativeTime, userLabel } from "../lib/format";
 
 // Starts with a letter; letters/digits/hyphens/dots/underscores; at most one
@@ -30,24 +44,17 @@ const USERNAME_RE = /^[a-zA-Z][a-zA-Z0-9-_.]*(@[a-zA-Z0-9-.]+)?$/;
 
 const isValidUsername = (name: string) => name.length >= 2 && USERNAME_RE.test(name);
 
-const isOidcUser = (u: User) => (u.provider ?? "").toLowerCase().includes("oidc");
+const isOidcUser = (u: User) => u.provider === "oidc";
 
 export function UsersPage() {
   const { data: users, isLoading } = useUsers();
-  const { data: nodes } = useNodes();
-  const { data: keysData } = usePreAuthKeys();
   const navigate = useNavigate();
   const [modal, setModal] = useState<
     | { kind: "create" }
-    | { kind: "rename"; user: User }
+    | { kind: "edit"; user: User }
     | { kind: "delete"; user: User }
     | null
   >(null);
-
-  const machineCountOf = (u: User) =>
-    (nodes ?? []).filter((n) => n.user?.id === u.id).length;
-  const keyCountOf = (u: User) =>
-    (keysData?.preAuthKeys ?? []).filter((k) => k.user?.id === u.id).length;
 
   return (
     <>
@@ -95,7 +102,6 @@ export function UsersPage() {
             <UserRow
               key={u.id}
               user={u}
-              machineCount={machineCountOf(u)}
               onMachines={() => navigate("/machines")}
               onAction={(kind) => setModal({ kind, user: u })}
             />
@@ -105,23 +111,14 @@ export function UsersPage() {
 
       <div className="mt-6">
         <CapabilityNotice level="impossible">
-          Headscale has no user roles, invites, suspend/restore, approval queue, or SCIM. The
-          closest to suspending a user is expiring all their machine keys from the Machines page.
+          Headscale has no user roles, invites, suspend/restore, or SCIM. The closest to suspending a user is
+          expiring all their machine keys from the Machines page.
         </CapabilityNotice>
       </div>
 
       {modal?.kind === "create" && <CreateUserModal onClose={() => setModal(null)} />}
-      {modal?.kind === "rename" && (
-        <RenameUserModal user={modal.user} onClose={() => setModal(null)} />
-      )}
-      {modal?.kind === "delete" && (
-        <DeleteUserModal
-          user={modal.user}
-          machineCount={machineCountOf(modal.user)}
-          keyCount={keyCountOf(modal.user)}
-          onClose={() => setModal(null)}
-        />
-      )}
+      {modal?.kind === "edit" && <EditUserModal user={modal.user} onClose={() => setModal(null)} />}
+      {modal?.kind === "delete" && <DeleteUserModal user={modal.user} onClose={() => setModal(null)} />}
     </>
   );
 }
@@ -157,14 +154,12 @@ function Avatar({ user }: { user: User }) {
 
 function UserRow({
   user: u,
-  machineCount,
   onMachines,
   onAction,
 }: {
   user: User;
-  machineCount: number;
   onMachines: () => void;
-  onAction: (kind: "rename" | "delete") => void;
+  onAction: (kind: "edit" | "delete") => void;
 }) {
   return (
     <tr className="hover:bg-slate-50 dark:hover:bg-slate-800/50">
@@ -212,19 +207,22 @@ function UserRow({
           title="View machines"
           className="text-slate-700 hover:underline dark:text-slate-300"
         >
-          {machineCount}
+          {u.nodeCount}
         </button>
       </Td>
       <Td>
-        <span className="text-xs text-slate-500">{relativeTime(u.createdAt)}</span>
+        <span className="text-xs text-slate-500">{relativeTime(u.created)}</span>
       </Td>
       <Td>
+        {/* A user that comes from OIDC is changed at the provider; headscale refuses edits. */}
         <RowMenu
           items={
-            [
-              ["rename", "Rename"],
-              ["delete", "Delete…"],
-            ] as const
+            isOidcUser(u)
+              ? ([["delete", "Delete…"]] as const)
+              : ([
+                  ["edit", "Edit"],
+                  ["delete", "Delete…"],
+                ] as const)
           }
           onSelect={onAction}
         />
@@ -284,8 +282,8 @@ function CreateUserModal({ onClose }: { onClose: () => void }) {
           />
         </Field>
         <p className="text-xs text-slate-500 dark:text-slate-400">
-          OIDC users are auto-provisioned on first login — manual creation is for
-          CLI/pre-auth-key workflows.
+          OIDC users are auto-provisioned on first login — manual creation is for CLI and auth-key
+          workflows.
         </p>
         <div className="flex justify-end gap-2">
           <Button onClick={onClose}>Cancel</Button>
@@ -319,20 +317,36 @@ function CreateUserModal({ onClose }: { onClose: () => void }) {
   );
 }
 
-function RenameUserModal({ user, onClose }: { user: User; onClose: () => void }) {
+function EditUserModal({ user, onClose }: { user: User; onClose: () => void }) {
   const [name, setName] = useState(user.name ?? "");
-  const rename = useRenameUser();
+  const [displayName, setDisplayName] = useState(user.displayName ?? "");
+  const [email, setEmail] = useState(user.email ?? "");
+  const update = useUpdateUser();
   const toast = useToast();
   const { data: policy } = usePolicy();
   const valid = isValidUsername(name);
+  const renamed = name !== user.name;
   const policyReferencesUser =
-    !!user.name && !!policy?.policy && policy.policy.includes(`${user.name}@`);
+    renamed && !!user.name && !!policy?.policy && policy.policy.includes(`${user.name}@`);
+
+  // Only what changed is sent; headscale leaves the other fields alone.
+  const changes: { name?: string; displayName?: string; email?: string } = {};
+  if (renamed) changes.name = name;
+  if (displayName !== (user.displayName ?? "")) changes.displayName = displayName;
+  if (email !== (user.email ?? "")) changes.email = email;
+  const changed = Object.keys(changes).length > 0;
+
+  const cli =
+    `headscale users set ${user.id}` +
+    (changes.name !== undefined ? ` --name ${changes.name || "<name>"}` : "") +
+    (changes.displayName !== undefined ? ` --display-name "${changes.displayName}"` : "") +
+    (changes.email !== undefined ? ` --email "${changes.email}"` : "");
 
   return (
-    <Modal title={`Rename ${userLabel(user)}`} onClose={onClose}>
+    <Modal title={`Edit ${userLabel(user)}`} onClose={onClose}>
       <div className="space-y-3">
         <Field
-          label="New name"
+          label="Name"
           hint="Policy files reference users as name@ — use a short, stable name"
         >
           <Input value={name} onChange={(e) => setName(e.target.value)} autoFocus />
@@ -343,86 +357,187 @@ function RenameUserModal({ user, onClose }: { user: User; onClose: () => void })
             {`Your ACL policy references "${user.name}@" — update the policy after renaming or rules may break.`}
           </div>
         )}
-        {isOidcUser(user) && (
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            OIDC identity is keyed by providerId; renaming is cosmetic for login but changes
-            policy username references.
-          </p>
-        )}
+        <Field label="Display name" hint="Leave empty to clear it">
+          <Input value={displayName} onChange={(e) => setDisplayName(e.target.value)} placeholder="Alice Example" />
+        </Field>
+        <Field label="Email" hint="Leave empty to clear it">
+          <Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="alice@example.com" />
+        </Field>
         <div className="flex justify-end gap-2">
           <Button onClick={onClose}>Cancel</Button>
           <Button
             variant="primary"
-            disabled={!valid || name === user.name}
-            loading={rename.isPending}
+            disabled={!valid || !changed}
+            loading={update.isPending}
             onClick={() =>
-              rename.mutate(
-                { id: user.id, newName: name },
+              update.mutate(
+                { id: user.id, ...changes },
                 {
-                  onSuccess: () => {
-                    toast.success(`Renamed to ${name}`);
+                  onSuccess: (res) => {
+                    toast.success(`Saved ${userLabel(res.user)}`);
                     onClose();
                   },
-                  onError: (e) => toast.error("Rename failed", errorText(e)),
+                  onError: (e) => toast.error("Could not save the user", errorText(e)),
                 },
               )
             }
           >
-            Rename
+            Save
           </Button>
         </div>
-        <CliHint
-          command={`headscale users rename --identifier ${user.id} ${name || "<new-name>"}`}
-        />
+        <CliHint command={changed ? cli : `headscale users set ${user.id} --name <name>`} />
       </div>
     </Modal>
   );
 }
 
-function DeleteUserModal({
-  user,
-  machineCount,
-  keyCount,
-  onClose,
-}: {
-  user: User;
-  machineCount: number;
-  keyCount: number;
-  onClose: () => void;
-}) {
+/**
+ * Deleting a user removes its auth keys and API keys with it, and its
+ * machines only when asked to. The dialog first asks headscale what would go
+ * (a dry run), shows that, and then deletes exactly what was shown: if a
+ * machine or key of the user came or went in between, headscale refuses and
+ * the dialog shows the new state.
+ */
+function DeleteUserModal({ user, onClose }: { user: User; onClose: () => void }) {
   const deleteUser = useDeleteUser();
   const toast = useToast();
+  const [withNodes, setWithNodes] = useState(false);
+  const [plan, setPlan] = useState<DeletedUser | null>(null);
+  // Machines that block the delete while "also delete machines" is off.
+  const [blocking, setBlocking] = useState<NodeRef[] | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [typed, setTyped] = useState("");
+  const label = userLabel(user);
+
+  const load = (includeNodes: boolean) => {
+    setPlan(null);
+    setBlocking(null);
+    setLoadError(null);
+    previewDeleteUser(user.id, includeNodes)
+      .then(setPlan)
+      .catch((e) => {
+        if (e instanceof ApiError && e.code === "user_has_nodes") {
+          setBlocking((e.details?.nodes as NodeRef[] | undefined) ?? []);
+          return;
+        }
+        setLoadError(errorText(e));
+      });
+  };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => load(withNodes), [withNodes]);
+
+  const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
   return (
-    <ConfirmDialog
-      title={`Delete ${userLabel(user)}?`}
-      danger
-      typeToConfirm={userLabel(user)}
-      confirmLabel="Delete user"
-      busy={deleteUser.isPending}
-      cli={`headscale users destroy --identifier ${user.id}`}
-      message={
-        <div className="space-y-2">
-          <p>
-            Deletes <strong>{machineCount}</strong>{" "}
-            {machineCount === 1 ? "machine" : "machines"} and <strong>{keyCount}</strong>{" "}
-            {keyCount === 1 ? "pre-auth key" : "pre-auth keys"} owned by this user.
-          </p>
-          <p>This cannot be undone — the machines must re-register to return.</p>
+    <Modal title={`Delete ${label}?`} onClose={onClose}>
+      <div className="space-y-3 text-sm text-slate-700 dark:text-slate-300">
+        {loadError && <p className="text-red-600 dark:text-red-400">{loadError}</p>}
+        {!plan && !blocking && !loadError && <p className="text-slate-500">Asking headscale what would be removed…</p>}
+        {notice && (
+          <div className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-200">
+            {notice}
+          </div>
+        )}
+
+        {blocking && (
+          <div className="space-y-2">
+            <p>
+              <strong>{label}</strong> still owns {count(blocking.length, "machine", "machines")}. Headscale deletes a
+              user only without machines, unless they are deleted with it:
+            </p>
+            <NodeList nodes={blocking} />
+          </div>
+        )}
+
+        {plan && (
+          <div className="space-y-2">
+            <p>This removes, in one step that cannot be undone:</p>
+            <ul className="list-disc space-y-0.5 pl-5">
+              <li>
+                the user <strong>{label}</strong>
+              </li>
+              <li>{count(plan.authKeyCount, "auth key", "auth keys")} owned by the user</li>
+              <li>{count(plan.apiKeyCount, "API key", "API keys")} owned by the user</li>
+              {withNodes && <li>{count(plan.nodes.length, "machine", "machines")}, which must register again to return</li>}
+            </ul>
+            {withNodes && plan.nodes.length > 0 && <NodeList nodes={plan.nodes} />}
+            <p className="text-xs text-slate-500">Tagged machines and keys the user only created stay.</p>
+          </div>
+        )}
+
+        {(blocking || withNodes) && (
+          <Checkbox
+            checked={withNodes}
+            onChange={(e) => {
+              setNotice(null);
+              setWithNodes(e.target.checked);
+            }}
+            label="Also delete this user's machines"
+          />
+        )}
+
+        {plan && (
+          <div>
+            <p className="mb-1 text-xs text-slate-500">
+              Type <Code>{label}</Code> to confirm:
+            </p>
+            <input
+              value={typed}
+              onChange={(e) => setTyped(e.target.value)}
+              className="w-full rounded-md border border-slate-300 px-3 py-1.5 text-sm dark:border-slate-600 dark:bg-slate-800 dark:text-slate-100"
+              autoFocus
+            />
+          </div>
+        )}
+
+        <div className="flex justify-end gap-2 pt-1">
+          <Button onClick={onClose}>Cancel</Button>
+          <Button
+            variant="danger"
+            disabled={!plan || typed !== label}
+            loading={deleteUser.isPending}
+            onClick={() =>
+              plan &&
+              deleteUser.mutate(
+                { id: user.id, withNodes, expect: plan.expect },
+                {
+                  onSuccess: () => {
+                    toast.success(`Deleted ${label}`);
+                    onClose();
+                  },
+                  onError: (e) => {
+                    if (e instanceof ApiError && (e.code === "user_changed" || e.code === "user_has_nodes")) {
+                      // Something of the user came or went since the preview:
+                      // nothing was removed. Show what the delete means now.
+                      setNotice("A machine or key of this user changed while this dialog was open. Nothing was removed — check the list again.");
+                      setTyped("");
+                      load(withNodes);
+                      return;
+                    }
+                    toast.error("Delete failed", errorText(e));
+                  },
+                },
+              )
+            }
+          >
+            Delete user
+          </Button>
         </div>
-      }
-      onCancel={onClose}
-      onConfirm={() =>
-        deleteUser.mutate(
-          { id: user.id },
-          {
-            onSuccess: () => {
-              toast.success(`Deleted ${userLabel(user)}`);
-              onClose();
-            },
-            onError: (e) => toast.error("Delete failed", errorText(e)),
-          },
-        )
-      }
-    />
+        <CliHint command={`headscale users delete ${user.id}${withNodes ? " --with-nodes" : ""}`} />
+      </div>
+    </Modal>
+  );
+}
+
+function NodeList({ nodes }: { nodes: NodeRef[] }) {
+  return (
+    <ul className="max-h-32 overflow-y-auto rounded-sm bg-slate-50 px-3 py-2 font-mono text-xs dark:bg-slate-800">
+      {nodes.map((n) => (
+        <li key={n.id}>
+          {n.name} <span className="text-slate-400">#{n.id}</span>
+        </li>
+      ))}
+    </ul>
   );
 }

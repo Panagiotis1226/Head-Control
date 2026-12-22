@@ -17,6 +17,7 @@ import {
   PROTOCOLS,
   SSH_DST_AUTOGROUPS,
   SSH_SRC_AUTOGROUPS,
+  sshCheckSourceIssue,
   SSH_USER_SUGGESTIONS,
   buildOptions,
   extraNoun,
@@ -599,6 +600,8 @@ function SshEditor({ initial, ctx, onSave, onClose }: EditorProps) {
     const p = validateCheckPeriod(period);
     if (p) issues.push(p);
   }
+  const checkSrc = sshCheckSourceIssue(action, src);
+  if (checkSrc) issues.push(checkSrc);
   issues.push(...pickerIssues(src, srcCheck), ...pickerIssues(dst, dstCheck), ...pickerIssues(users, validateSshUser));
 
   const save = () => {
@@ -629,7 +632,7 @@ function SshEditor({ initial, ctx, onSave, onClose }: EditorProps) {
       <Field label="Sources" hint="Users, groups, tags, autogroup:member or autogroup:tagged.">
         <SelectorPicker value={src} onChange={setSrc} options={srcOptions} validate={srcCheck} hosts={ctx.hosts} placeholder="group:admins, autogroup:member …" />
       </Field>
-      <Field label="Destinations" hint="Tags, users, autogroup:self, autogroup:member or autogroup:tagged.">
+      <Field label="Destinations" hint="Tags, users, autogroup:self (the connecting user's own devices) or autogroup:tagged.">
         <SelectorPicker value={dst} onChange={setDst} options={dstOptions} validate={dstCheck} hosts={ctx.hosts} placeholder="tag:server, autogroup:self …" />
       </Field>
       <Field label="As local users">

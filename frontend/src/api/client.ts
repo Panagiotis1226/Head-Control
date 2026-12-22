@@ -1,7 +1,7 @@
 // Fetch wrapper for the Head-Control backend: base-path aware (via
 // <base href>), CSRF header on mutations, unified error envelope.
 
-import type { ApiErrorBody } from "./types";
+import type { ApiErrorBody, Node, PolicyInvalidDetails } from "./types";
 
 // The backend rewrites <base href> at startup, so the app works under any
 // BASE_PATH. All API URLs are resolved against it.
@@ -16,16 +16,35 @@ export function setCsrfToken(token: string) {
 export class ApiError extends Error {
   status: number;
   code: string;
-  headscaleMessage?: string;
+  /** headscale's detail object for the code, when headscale refused. */
+  details?: Record<string, unknown>;
   body?: ApiErrorBody;
 
   constructor(status: number, body: ApiErrorBody | null, fallback: string) {
     super(body?.error?.message || fallback);
     this.status = status;
     this.code = body?.error?.code ?? "unknown";
-    this.headscaleMessage = body?.error?.headscaleMessage;
+    this.details = body?.error?.details;
     this.body = body ?? undefined;
   }
+}
+
+/** The node a 409 carries when a machine changed since it was loaded. */
+export function conflictNode(err: unknown): Node | undefined {
+  return err instanceof ApiError && err.status === 409 && err.code === "conflict" ? err.body?.node : undefined;
+}
+
+/** The problems and failed tests of a policy headscale refused. */
+export function policyInvalid(err: unknown): PolicyInvalidDetails | undefined {
+  if (!(err instanceof ApiError) || err.code !== "policy_invalid" || !err.details) return undefined;
+  const d = err.details as Partial<PolicyInvalidDetails>;
+  return {
+    policyErrors: d.policyErrors ?? [],
+    policyErrorCount: d.policyErrorCount ?? d.policyErrors?.length ?? 0,
+    failedTests: d.failedTests ?? [],
+    failedTestCount: d.failedTestCount ?? d.failedTests?.length ?? 0,
+    testsNotRun: d.testsNotRun ?? 0,
+  };
 }
 
 /** True when the UI session is gone (needs re-login). */
@@ -83,4 +102,5 @@ export async function api<T>(
 export const get = <T>(path: string) => api<T>("GET", path);
 export const post = <T>(path: string, body?: unknown) => api<T>("POST", path, body);
 export const put = <T>(path: string, body?: unknown) => api<T>("PUT", path, body);
+export const patch = <T>(path: string, body?: unknown) => api<T>("PATCH", path, body);
 export const del = <T>(path: string) => api<T>("DELETE", path);
