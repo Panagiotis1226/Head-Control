@@ -1,5 +1,8 @@
 # Installing Head-Control
 
+> This is the install guide of the **headscale 0.30 pre-release line**. It needs headscale 0.30.
+> For headscale 0.29 follow the guide on the `main` branch and use the `latest` image.
+
 Head-Control is a single container. The only supported install is the prebuilt image — you never
 need to clone this repository.
 
@@ -8,18 +11,18 @@ need to clone this repository.
 You already run headscale somewhere. On the headscale host:
 
 ```bash
-headscale apikeys create --expiration 90d
+headscale api keys create --expiry 90d
 ```
 
 Then, anywhere that can reach headscale:
 
 ```bash
-curl -LO https://raw.githubusercontent.com/panagiotis1226/head-control/main/deploy/docker-compose.yaml
+curl -LO https://raw.githubusercontent.com/panagiotis1226/head-control/headscale-0.30/deploy/docker-compose.yaml
 # hash your admin password:
-docker run --rm -i ghcr.io/panagiotis1226/head-control:latest hash-password
+docker run --rm -i ghcr.io/panagiotis1226/head-control:hs-v0.30 hash-password
 # create a .env next to the compose file — SINGLE-QUOTE the hash (see note below):
 cat > .env <<'EOF'
-HEADSCALE_API_KEY=<the key from apikeys create>
+HEADSCALE_API_KEY=<the key from api keys create>
 ADMIN_PASSWORD_HASH='<the bcrypt hash, kept inside single quotes>'
 EOF
 # edit HEADSCALE_URL in docker-compose.yaml, then:
@@ -60,11 +63,26 @@ They apply to the headscale side only; Head-Control is a plain HTTP app.
 
 | Feature | What to add |
 |---|---|
-| ACL editing with `policy.mode: file` | Mount headscale's policy file read-write and set `POLICY_FILE_PATH`; add the docker-socket-proxy for automatic reloads (see `deploy/examples/file-mode/`) |
-| Editable DNS records | Point headscale's `dns.extra_records_path` at a JSON file, mount it, set `EXTRA_RECORDS_PATH` — headscale hot-reloads it |
-| DNS/settings display | Mount headscale's `config.yaml` read-only and set `HEADSCALE_CONFIG_PATH` |
+| ACL editing with `policy.mode: file` | Mount the directory that holds headscale's policy file read-write and set `POLICY_FILE_PATH` to the file in it (see `deploy/examples/file-mode/`). Headscale reloads the file itself; nothing else is needed |
+| Editable DNS records | Point headscale's `dns.extra_records_path` at a `.json` or `.yaml` file, mount it, set `EXTRA_RECORDS_PATH` — headscale hot-reloads it |
 
 If headscale runs with `policy.mode: database` (recommended), ACL editing needs **no mounts at all**.
+The DNS settings and device approval are read through headscale's API: there is no `config.yaml`
+to mount and no Docker socket to share.
+
+Mount the **directory**, not the single policy file: a save replaces the file, and a single-file
+bind mount keeps pointing at the old one. If that happens the UI says that headscale still serves
+another policy.
+
+### Upgrading from Head-Control 0.2.x
+
+1. Upgrade headscale to 0.30 first (`headscale check all <config>` with the new binary tells you
+   what it no longer accepts), then switch the image to `hs-v0.30`.
+2. Remove `POLICY_MODE`, `HEADSCALE_CONFIG_PATH`, `DOCKER_SOCK`, `DOCKER_CONTAINER_LABEL` and
+   `DOCKER_CONTAINER_NAME` from the environment, and the `config.yaml` and Docker socket mounts
+   (and the docker-socket-proxy service, if you ran one). Head-Control starts with them set, but
+   logs a warning for each.
+3. Head-Control's own data (`/data`) carries over unchanged.
 
 ## 4. Upgrades
 
@@ -72,13 +90,21 @@ If headscale runs with `policy.mode: database` (recommended), ACL editing needs 
 docker compose pull && docker compose up -d
 ```
 
-Pin a version tag in production (`ghcr.io/panagiotis1226/head-control:1.0.0`). The `hs-v0.29` tag
-always points at the newest release compatible with headscale 0.29.x.
+`hs-v0.30` always points at the newest pre-release for headscale 0.30, and `hs-v0.30-dev` at the
+newest build of the branch. To stay on one pre-release, pin its tag
+(`ghcr.io/panagiotis1226/head-control:0.3.0-alpha.1`). `latest` and `hs-v0.29` are the released
+line for headscale 0.29.
 
 ## Troubleshooting
 
-- **"headscale rejected this server's API key"** — the key expired or was deleted. Create a new one
-  (`headscale apikeys create`), update `HEADSCALE_API_KEY`, restart the container.
+- **"headscale rejected this server's API key"** — the key expired or was revoked. Create a new one
+  (`headscale api keys create`), update `HEADSCALE_API_KEY`, restart the container.
+- **"This Head-Control (0.3.x) needs headscale 0.30 or newer"** — the server is headscale 0.29 or
+  older. Use the `latest` image (Head-Control 0.2.x) with it, or upgrade headscale.
+- **"headscale's rate limit refused the request"** — headscale allows each client address a number
+  of API requests per window (`api.rate_limit` in its configuration, by default 100 per 10
+  seconds), and Head-Control is one address for all its users. Raise the limit there if several
+  admins work at once.
 - **"ADMIN_PASSWORD_HASH looks like a truncated bcrypt hash"** (or login always fails) — compose
   `$`-interpolation ate part of the hash; single-quote it in `.env` or use `$$` inline (see above).
 - **"the data directory /data is not writable"** — the volume was created root-owned by an image

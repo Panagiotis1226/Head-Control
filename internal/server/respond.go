@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 
@@ -78,6 +79,9 @@ func upstreamError(err error) (int, apiErrorBody) {
 	case hsclient.IsRateLimited(err):
 		e.Code = "headscale_rate_limited"
 		e.Message = "headscale's rate limit refused the request (api.rate_limit in its configuration). Try again in a moment."
+		if secs := int(he.RetryAfter.Seconds()); secs > 0 {
+			e.Message = fmt.Sprintf("headscale's rate limit refused the request (api.rate_limit in its configuration). Try again in %d seconds.", secs)
+		}
 		return http.StatusTooManyRequests, e
 	case hsclient.IsNotFound(err):
 		e.Code = "not_found"

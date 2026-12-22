@@ -30,8 +30,8 @@ body:
     id: headscale-version
     attributes:
       label: Headscale version
-      description: "`headscale version` — note Head-Control 1.x supports v0.29.0–v0.29.3 only."
-      placeholder: "v0.29.3"
+      description: "`headscale version`. Head-Control 0.2.x is for headscale 0.29; the 0.3 pre-releases (image tag hs-v0.30) are for headscale 0.30."
+      placeholder: "v0.30.0-beta.1"
     validations:
       required: true
   - type: dropdown

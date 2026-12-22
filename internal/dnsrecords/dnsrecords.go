@@ -1,9 +1,15 @@
-// Package dnsrecords manages the JSON file behind headscale's
+// Package dnsrecords manages the file behind headscale's
 // dns.extra_records_path. Headscale watches that file and hot-reloads on
 // change (checksum-based), so writes use stable, sorted serialization and
 // atomic same-directory renames; no restart or signal is needed. Only A and
 // AAAA records are supported — they are the only types Tailscale clients
 // process.
+//
+// Headscale 0.30 picks the format from the file's extension: .yaml and .yml
+// are YAML, .json and .hujson are JSON that may carry comments and trailing
+// commas. It also refuses to start with a file that is not valid, so what is
+// written here is checked first and always in the form headscale documents:
+// a list of {name, type, value}.
 package dnsrecords
 
 import (
@@ -17,14 +23,84 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/tailscale/hujson"
+	"go.yaml.in/yaml/v4"
+
 	"github.com/panagiotis1226/head-control/internal/store"
 )
 
 // Record is one extra DNS record ({name, type, value}).
 type Record struct {
-	Name  string `json:"name"`
-	Type  string `json:"type"`
-	Value string `json:"value"`
+	Name  string `json:"name" yaml:"name"`
+	Type  string `json:"type" yaml:"type"`
+	Value string `json:"value" yaml:"value"`
+}
+
+// Extensions headscale 0.30 accepts for the extra-records file.
+var knownExtensions = map[string]bool{".json": true, ".hujson": true, ".yaml": true, ".yml": true}
+
+// KnownExtension reports whether headscale 0.30 can read a file of this
+// name: it takes the format from the extension and refuses any other.
+func KnownExtension(path string) bool {
+	return knownExtensions[strings.ToLower(filepath.Ext(path))]
+}
+
+func isYAML(path string) bool {
+	ext := strings.ToLower(filepath.Ext(path))
+	return ext == ".yaml" || ext == ".yml"
+}
+
+// parse reads records in the format the file's extension names. A record
+// without a type gets the one its address implies, as headscale does.
+func parse(path string, buf []byte) ([]Record, error) {
+	records := []Record{}
+	if len(strings.TrimSpace(string(buf))) == 0 {
+		return records, nil
+	}
+	if isYAML(path) {
+		if err := yaml.Unmarshal(buf, &records); err != nil {
+			return nil, fmt.Errorf("extra-records file is not a YAML list of {name, type, value}: %w", err)
+		}
+	} else {
+		std, err := hujson.Standardize(buf)
+		if err != nil {
+			return nil, fmt.Errorf("extra-records file is not valid JSON: %w", err)
+		}
+		if err := json.Unmarshal(std, &records); err != nil {
+			return nil, fmt.Errorf("extra-records file is not a JSON array of {name, type, value}: %w", err)
+		}
+	}
+	if records == nil {
+		records = []Record{}
+	}
+	for i := range records {
+		if records[i].Type != "" {
+			continue
+		}
+		if ip := net.ParseIP(records[i].Value); ip != nil {
+			if ip.To4() != nil {
+				records[i].Type = "A"
+			} else {
+				records[i].Type = "AAAA"
+			}
+		}
+	}
+	return records, nil
+}
+
+// format writes records in the format the file's extension names.
+func format(path string, records []Record) ([]byte, error) {
+	if isYAML(path) {
+		if len(records) == 0 {
+			return []byte("[]\n"), nil
+		}
+		return yaml.Marshal(records)
+	}
+	buf, err := json.MarshalIndent(records, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return append(buf, '\n'), nil
 }
 
 // Manager edits one extra-records file.
@@ -86,14 +162,9 @@ func (m *Manager) loadLocked() (*State, error) {
 	if err != nil {
 		return nil, fmt.Errorf("reading extra-records file: %w", err)
 	}
-	var records []Record
-	if len(strings.TrimSpace(string(buf))) > 0 {
-		if err := json.Unmarshal(buf, &records); err != nil {
-			return nil, fmt.Errorf("extra-records file is not a JSON array of {name,type,value}: %w", err)
-		}
-	}
-	if records == nil {
-		records = []Record{}
+	records, err := parse(m.path, buf)
+	if err != nil {
+		return nil, err
 	}
 	return &State{Records: records, Hash: store.HashContent(string(buf))}, nil
 }
@@ -164,20 +235,27 @@ func (m *Manager) Save(records []Record, expectedHash string) (*State, error) {
 		return nil, &ConflictError{Current: current}
 	}
 
-	// Stable output: sorted records, two-space indent, sorted keys (encoding/json
-	// already emits struct fields in declaration order — stable across runs).
-	sorted := append([]Record(nil), records...)
+	// Headscale 0.30 takes the format from the extension and stops at
+	// start-up on a file it cannot read, so nothing is written to a file it
+	// would refuse.
+	if !KnownExtension(m.path) {
+		return nil, fmt.Errorf("the extra-records file %s must end in .json, .hujson, .yaml or .yml for headscale 0.30 to read it; rename it, and update dns.extra_records_path and EXTRA_RECORDS_PATH", filepath.Base(m.path))
+	}
+
+	// Stable output: sorted records and fields in a fixed order, so the same
+	// records always give the same file.
+	// Never nil: an empty list must be written as [], not as null.
+	sorted := append([]Record{}, records...)
 	sort.Slice(sorted, func(i, j int) bool {
 		if sorted[i].Name != sorted[j].Name {
 			return sorted[i].Name < sorted[j].Name
 		}
 		return sorted[i].Type < sorted[j].Type
 	})
-	buf, err := json.MarshalIndent(sorted, "", "  ")
+	buf, err := format(m.path, sorted)
 	if err != nil {
 		return nil, err
 	}
-	buf = append(buf, '\n')
 
 	dir := filepath.Dir(m.path)
 	tmp, err := os.CreateTemp(dir, ".extra-records-*.tmp")

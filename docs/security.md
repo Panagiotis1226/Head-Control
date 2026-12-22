@@ -7,7 +7,7 @@
 | Headscale API key | Head-Control container env (server-side only) | Never sent to the browser — the browser talks only to Head-Control, same-origin. This is the key design difference from localStorage-based headscale UIs. A startup warning is logged when `HEADSCALE_URL` is plain http to a host that looks public. |
 | Admin password | Env var; bcrypt hash recommended (`hash-password` subcommand) | Plaintext comparison is constant-time; hash keeps the password out of `docker inspect`. `_FILE` variants support compose secrets. No minimum length is enforced unless you set `ADMIN_PASSWORD_MIN_LENGTH`. |
 | Session tokens | Browser cookie + SHA-256 in SQLite | `__Host-` prefixed, `Secure`, `HttpOnly`, `SameSite=Lax` (plain name and no `Secure` with `COOKIE_SECURE=false`); revocable server-side; end after 12h without use and at most 7 days after login. |
-| Pre-auth / API key secrets | Shown once at creation, never stored | Headscale bcrypt-hashes them at rest (0.28+); Head-Control's audit log records metadata only. Registration auth IDs are stored shortened. |
+| Auth key / API key secrets | Shown once at creation, never stored | Headscale keeps only a hash of them; Head-Control's audit log records metadata only. Registration auth IDs are stored shortened. |
 
 ## Login hardening
 
@@ -48,22 +48,18 @@ Distroless static image (no shell, no package manager), runs as `nonroot` (uid 6
 `read_only: true` (all writes go to `/data` or explicitly mounted files, using same-directory temp
 files + atomic rename). No capabilities needed.
 
-## The Docker socket integration
+## No Docker socket
 
-File-mode ACL reloads need to signal the headscale container. Access to the Docker socket is
-root-equivalent, so:
-
-- the integration is **off by default** — file-mode saves still work, the UI just shows the one
-  manual reload command;
-- when enabled, scope it with [docker-socket-proxy](https://github.com/linuxserver/docker-socket-proxy)
-  so Head-Control can only list containers and send signals (see `deploy/examples/file-mode/`);
-- the target container is matched by an explicit label (`me.headcontrol.target=headscale`) or name.
+Head-Control 0.2 could signal the headscale container through the Docker socket to reload a policy
+file. With headscale 0.30 the reload goes through headscale's API, so that integration is gone:
+Head-Control needs no access to the Docker socket, and a socket (or docker-socket-proxy) mounted
+for 0.2 should be removed.
 
 ## What to put in front
 
 Head-Control has one admin role and one password. For internet-facing deployments put your reverse
 proxy's TLS in front, and consider proxy-level access control (client certificates, IP allowlists,
-or an authenticating proxy) as an additional layer. Headscale 0.29 API keys have no scopes — the
+or an authenticating proxy) as an additional layer. A headscale API key has no scopes — the
 key Head-Control holds can do everything — so treat the Head-Control host with the same care as the
 headscale host.
 

@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -118,6 +119,16 @@ func FromEnv() (*Config, error) {
 	}
 	if w := plainHTTPWarning(c.HeadscaleURL); w != "" {
 		c.Warnings = append(c.Warnings, w)
+	}
+
+	// Headscale 0.30 takes the format of the extra-records file from its
+	// extension and refuses any other.
+	if p := c.ExtraRecordsPath; p != "" {
+		switch strings.ToLower(filepath.Ext(p)) {
+		case ".json", ".hujson", ".yaml", ".yml":
+		default:
+			c.Warnings = append(c.Warnings, "EXTRA_RECORDS_PATH ("+p+") does not end in .json, .hujson, .yaml or .yml: headscale 0.30 does not read such a file, and Head-Control will not write it. Rename the file and update dns.extra_records_path")
+		}
 	}
 
 	// Settings that headscale 0.30 made unnecessary. They are accepted so an

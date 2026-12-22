@@ -1,8 +1,10 @@
-# Head-Control — the entire install. Point it at your existing headscale.
+# Head-Control for headscale 0.30 (pre-release) — the entire install. Point it
+# at your existing headscale 0.30. For headscale 0.29 use the compose file on
+# the main branch and the :latest image.
 #
-#   1. Create an API key on your headscale host:  headscale apikeys create
+#   1. Create an API key on your headscale host:  headscale api keys create
 #   2. (Recommended) hash your admin password:
-#        docker run --rm -i ghcr.io/panagiotis1226/head-control:latest hash-password
+#        docker run --rm -i ghcr.io/panagiotis1226/head-control:hs-v0.30 hash-password
 #   3. Fill the environment below (or use a .env file) and:  docker compose up -d
 #
 # IMPORTANT — bcrypt hashes contain "$", which Docker Compose interpolates:
@@ -15,14 +17,15 @@
 
 services:
   head-control:
-    image: ghcr.io/panagiotis1226/head-control:latest # pin a version in production, e.g. :1.0.0
+    # hs-v0.30 = newest pre-release for headscale 0.30; pin one with e.g. :0.3.0-alpha.1
+    image: ghcr.io/panagiotis1226/head-control:hs-v0.30
     restart: unless-stopped
     ports:
       - "8000:8000"
     environment:
       # -- required --
       HEADSCALE_URL: https://headscale.example.com # how THIS container reaches headscale
-      HEADSCALE_API_KEY: ${HEADSCALE_API_KEY:?create one with `headscale apikeys create`}
+      HEADSCALE_API_KEY: ${HEADSCALE_API_KEY:?create one with `headscale api keys create`}
       # Use ADMIN_PASSWORD_HASH (bcrypt, recommended) or ADMIN_PASSWORD (plain).
       ADMIN_PASSWORD_HASH: ${ADMIN_PASSWORD_HASH:-}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
@@ -36,8 +39,9 @@ services:
       # -- optional integrations (see deploy/examples/) --
       # POLICY_FILE_PATH: /etc/headscale/policy.hujson   # ACL editing when headscale uses policy.mode: file
       # EXTRA_RECORDS_PATH: /etc/headscale/extra-records.json  # editable DNS records (hot-reloaded)
-      # HEADSCALE_CONFIG_PATH: /etc/headscale/config.yaml      # read-only config display (DNS page)
-      # DOCKER_SOCK: unix:///var/run/docker.sock                # SIGHUP reload for file-mode ACL saves
+      # Both need the directory that holds the file mounted below, shared with headscale.
+      # Headscale's settings and its policy reload are reached through its API:
+      # no config.yaml mount and no Docker socket.
     volumes:
       - head-control-data:/data
     read_only: true

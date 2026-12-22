@@ -6,17 +6,26 @@
 [![License](https://img.shields.io/badge/license-MIT%20%2B%20Commons%20Clause-green)](LICENSE)
 [![Ko-fi](https://img.shields.io/badge/Ko--fi-support-ff5e5b?logo=kofi&logoColor=white)](https://ko-fi.com/panagiotis1226)
 
-**A self-hosted admin console for [headscale](https://github.com/juanfont/headscale) v0.29.x** — the
+> **This is the `headscale-0.30` branch: pre-releases of Head-Control for headscale 0.30**, which
+> is itself still in pre-release. It follows headscale's pre-releases and may change with each one.
+> Images: `ghcr.io/panagiotis1226/head-control:hs-v0.30` (newest pre-release) and
+> `:hs-v0.30-dev` (every push). For headscale 0.29, use the released Head-Control 0.2.x
+> (`:latest`, [`main` branch](https://github.com/Panagiotis1226/Head-Control/tree/main)).
+> Upgrading from 0.2.x: read the upgrade notes in [CHANGELOG.md](CHANGELOG.md) first.
+
+**A self-hosted admin console for [headscale](https://github.com/juanfont/headscale) 0.30** — the
 Tailscale control-plane experience, for your own coordination server.
 
 - **One `docker-compose.yaml` to deploy.** Prebuilt multi-arch image on ghcr.io — no cloning, no building.
 - **The headscale API key never touches your browser.** Head-Control's Go backend holds it
   server-side and proxies everything same-origin — no CORS setup, no key in localStorage
   (the two problems that plague most headscale UIs).
-- **Complete API coverage.** Every one of headscale v0.29.x's 29 REST operations is wired into the
-  UI — machines, users, routes, pre-auth keys, API keys, policy, registration approval, health.
+- **Built on headscale's own API.** Head-Control speaks `/api/headscale/v0`, the API headscale 0.30
+  introduced: machines, users, routes, auth keys, API keys, policy, registrations, device approval,
+  health. A contract test checks every call against headscale's published API document.
 - **ACL editing in both policy modes.** `database` mode saves through the API; `file` mode writes
-  the mounted policy file atomically and reloads headscale via an opt-in Docker integration.
+  the mounted policy file atomically and has headscale reload it — through its API, no Docker
+  socket. Problems headscale finds in a policy are shown on the line they are on.
 - **ACLs Beta: a visual policy editor.** Rules, groups, tag owners, hosts, grants, SSH, node
   attributes, auto-approvers and policy tests as forms and chips instead of JSON, with
   named/disable-able rules. Saves are applied as a minimal patch on the HuJSON document, so
@@ -26,22 +35,21 @@ Tailscale control-plane experience, for your own coordination server.
 
 ![Head-Control dashboard — fleet overview with health warnings for offline subnet routers](docs/screenshots/dashboard.png)
 
-> **Compatibility:** Head-Control 0.x targets **headscale v0.29.0 – v0.29.8** (tested against
-> v0.29.8). Headscale 0.26–0.28 are unsupported (different node/key APIs). Headscale 0.30 changes
-> the API fundamentally (gRPC removal, new error format) and will need the next Head-Control major.
-> The UI detects your server version at runtime and warns on mismatch.
+> **Compatibility:** Head-Control 0.3 pre-releases need **headscale 0.30** (tested against
+> v0.30.0-beta.1). Headscale 0.29 and older do not have the API this version uses: the UI detects
+> that at runtime and says so. See [docs/compatibility.md](docs/compatibility.md).
 
 ## Quick start
 
 ```bash
 # 1. On your headscale host, mint an API key:
-headscale apikeys create
+headscale api keys create
 
 # 2. Hash your admin password (recommended over plain ADMIN_PASSWORD):
-docker run --rm -i ghcr.io/panagiotis1226/head-control:latest hash-password
+docker run --rm -i ghcr.io/panagiotis1226/head-control:hs-v0.30 hash-password
 
 # 3. Grab the compose file, fill in the environment, and start:
-curl -LO https://raw.githubusercontent.com/panagiotis1226/head-control/main/deploy/docker-compose.yaml
+curl -LO https://raw.githubusercontent.com/panagiotis1226/head-control/headscale-0.30/deploy/docker-compose.yaml
 docker compose up -d
 ```
 
@@ -52,7 +60,7 @@ front for production (`BASE_PATH=/admin` lets it share your headscale domain —
 ### Step-by-step: fresh VPS, ~5 minutes
 
 New to Docker or self-hosting? Here is every command, spelled out. You need a VPS that can reach
-your headscale server (v0.29.x). *No headscale yet either?* Skip this and use
+your headscale server (0.30). *No headscale yet either?* Skip this and use
 [`deploy/examples/full-stack/`](deploy/examples/full-stack/) instead — one compose file that runs
 headscale + Head-Control + automatic HTTPS together.
 
@@ -65,9 +73,9 @@ curl -fsSL https://get.docker.com | sh
 **2. Create a headscale API key.** Run this where headscale runs:
 
 ```bash
-headscale apikeys create --expiration 90d
+headscale api keys create --expiry 90d
 # if headscale runs in Docker:
-#   docker exec <headscale-container> headscale apikeys create --expiration 90d
+#   docker exec <headscale-container> headscale api keys create --expiry 90d
 ```
 
 Copy the key it prints — it is shown only once.
@@ -76,13 +84,13 @@ Copy the key it prints — it is shown only once.
 
 ```bash
 mkdir head-control && cd head-control
-curl -LO https://raw.githubusercontent.com/panagiotis1226/head-control/main/deploy/docker-compose.yaml
+curl -LO https://raw.githubusercontent.com/panagiotis1226/head-control/headscale-0.30/deploy/docker-compose.yaml
 ```
 
 **4. Hash the password** you'll use to log in to the UI (type it when prompted):
 
 ```bash
-docker run --rm -i ghcr.io/panagiotis1226/head-control:latest hash-password
+docker run --rm -i ghcr.io/panagiotis1226/head-control:hs-v0.30 hash-password
 ```
 
 **5. Create a `.env` file** next to the compose file with the key from step 2 and the hash from
@@ -118,7 +126,7 @@ misconfiguration fails loudly with an explanation, not silently.
 | Variable | Required | Default | Purpose |
 |---|---|---|---|
 | `HEADSCALE_URL` | ✔ | — | How this container reaches headscale (e.g. `http://headscale:8080`) |
-| `HEADSCALE_API_KEY` (or `_FILE`) | ✔ | — | From `headscale apikeys create` |
+| `HEADSCALE_API_KEY` (or `_FILE`) | ✔ | — | From `headscale api keys create` |
 | `ADMIN_PASSWORD_HASH` or `ADMIN_PASSWORD` (or `ADMIN_PASSWORD_FILE`) | ✔ | — | UI login; bcrypt hash preferred (`hash-password` subcommand). **Single-quote the hash in `.env`** (`'$2b$10$…'`) — compose interpolates `$` |
 | `ADMIN_PASSWORD_MIN_LENGTH` | | `0` (off) | Refuse to start when a plaintext `ADMIN_PASSWORD` is shorter than this many characters. Cannot check `ADMIN_PASSWORD_HASH` |
 | `PUBLIC_SERVER_URL` | | `HEADSCALE_URL` | Client-facing URL used in copyable `tailscale up` commands |
@@ -129,30 +137,33 @@ misconfiguration fails loudly with an explanation, not silently.
 | `SESSION_LIFETIME` | | `12h` | A session ends after this long without use (each use extends it) |
 | `SESSION_MAX_LIFETIME` | | `168h` | A session ends this long after login, however active it is |
 | `TRUSTED_PROXIES` | | — | IPs/CIDRs of your reverse proxy (e.g. `127.0.0.1,172.18.0.0/16`). Only connections from these may set the client address via `X-Forwarded-For`; leave empty when there is no proxy |
-| `POLICY_MODE` | | `auto` | `auto` \| `database` \| `file` |
-| `POLICY_FILE_PATH` | | — | Mount headscale's policy file to enable file-mode ACL editing |
-| `EXTRA_RECORDS_PATH` | | — | Mount headscale's `dns.extra_records_path` JSON to edit DNS records (hot-reloaded) |
-| `HEADSCALE_CONFIG_PATH` | | — | Mount `config.yaml` read-only to display DNS/server settings |
-| `DOCKER_SOCK` | | — | e.g. `unix:///var/run/docker.sock` — enables SIGHUP reload after file-mode saves (use [docker-socket-proxy](deploy/examples/file-mode/)) |
-| `DOCKER_CONTAINER_LABEL` | | `me.headcontrol.target=headscale` | How the headscale container is found |
-| `DOCKER_CONTAINER_NAME` | | — | Alternative to the label |
+| `POLICY_FILE_PATH` | | — | Only for `policy.mode: file`: headscale's policy file, mounted here, to edit it. Mount the directory that holds it, not the single file |
+| `EXTRA_RECORDS_PATH` | | — | Mount headscale's `dns.extra_records_path` file to edit DNS records (hot-reloaded). Must end in `.json`, `.hujson`, `.yaml` or `.yml` |
 | `HEADSCALE_CA_FILE` | | — | Custom CA bundle for headscale's TLS |
 | `HEALTH_INTERVAL` | | `30s` | Headscale health/version probe cadence |
 | `LOG_LEVEL` / `LOG_FORMAT` | | `info` / `text` | Logging |
+
+No longer used (0.2.x settings that headscale 0.30 made unnecessary; a warning is logged when one
+is still set): `POLICY_MODE` (headscale reports its mode), `HEADSCALE_CONFIG_PATH` (the
+configuration is read through the API), `DOCKER_SOCK`, `DOCKER_CONTAINER_LABEL`,
+`DOCKER_CONTAINER_NAME` (the policy is reloaded through the API).
 
 ## ACL editing — the two policy modes
 
 | headscale setting | What Head-Control does |
 |---|---|
-| `policy.mode: database` (recommended) | Full editor. Saves validate via `POST /policy/check` (against live users/nodes, including `tests`/`sshTests`), then apply instantly via `PUT /policy`. Nothing to mount. |
-| `policy.mode: file` | Mount the policy file into Head-Control (`POLICY_FILE_PATH`, shared volume with headscale). Saves validate, write atomically (`.tmp` → fsync → rename, keeping a `.bak`), then reload headscale — automatically via SIGHUP when the Docker integration is configured, otherwise the UI shows the one manual command and keeps a "reload pending" notice until you confirm you ran it (headscale cannot report which policy it has loaded). |
+| `policy.mode: database` (recommended) | Full editor. Headscale checks a policy against its live users and nodes and runs its `tests`/`sshTests` as part of the save; nothing to mount. |
+| `policy.mode: file` | Mount the directory with the policy file into Head-Control (`POLICY_FILE_PATH`, shared with headscale). A save is checked by headscale first (a dry run), written atomically (`.tmp` → fsync → rename, keeping a `.bak`), and then headscale is asked to reload it and answers with the policy in force. If the file on disk and the policy in force differ — a file changed by hand that headscale refused, or a mount that is not the file headscale reads — the UI says so and offers the reload again. |
+
+Headscale reports which mode it runs in; nothing has to be configured. A policy headscale refuses
+is shown with each problem on its line, and failed tests with what was expected.
 
 Every save — and any change made outside the UI — is snapshotted into a local version history with
 diff and rollback (the newest 200 versions are kept). Rollback loads a version into the editor;
 nothing applies without validation. If the policy changed since you opened the editor, saving
 asks before overwriting instead of silently replacing the other change.
 
-![ACL editor in database mode with version history and headscale 0.29 policy hints](docs/screenshots/acl-editor.png)
+![ACL editor in database mode with version history and policy hints](docs/screenshots/acl-editor.png)
 
 ### ACLs Beta (structured editor)
 
@@ -177,17 +188,19 @@ autogroups. Changes accumulate in a draft and are applied in one reviewed save.
 
 | Tailscale console | Head-Control | Notes |
 |---|---|---|
-| Machines list, search, filters | ✅ | minus OS/client-version/posture columns — headscale has no client telemetry |
-| Rename, tags, delete, expire key | ✅ | plus expire-at-time and never-expire (0.29 API) |
+| Machines list, search, filters | ✅ | with client OS and version, and "update available" |
+| Rename, tags, delete, expire key | ✅ | plus expire-at-time and never-expire; every write is refused if the machine changed since it was opened |
 | Subnet route & exit-node approval | ✅ | concurrency-guarded (detects mid-air route changes) |
 | Auto-approvers | ✅ | via policy; cross-referenced on the Routes page |
-| Device approval queue | ⚠️ partial | headscale 0.29 has approve/reject/register APIs but **no pending-list endpoint** — codes are pasted in; pre-auth-key joins bypass approval |
-| Users CRUD | ✅ | roles/invites/suspend/SCIM don't exist in headscale |
+| Device approval | ✅ | when headscale runs with `node.device_approval`: who waits, approve, take back; auth keys can be "preapproved" |
+| Interactive registrations, SSH checks | ⚠️ by code | headscale has **no list of waiting requests** — the code the device shows is pasted in and looked up, then registered, approved or rejected |
+| Users: create, edit, delete | ✅ | delete previews what goes; roles/invites/suspend/SCIM don't exist in headscale |
 | ACL editor + syntax check + tests | ✅ | server-side validation incl. `tests`/`sshTests` |
 | Visual ACL editor (rules, groups, tags, hosts, grants, SSH, node attributes, auto-approvers, tests) | ✅ beta | comment-preserving HuJSON patching; rule names/disable are UI-local |
 | Policy version history + rollback | ✅ (UI-local) | headscale keeps no history; Head-Control snapshots every observed change |
-| Auth keys / API keys | ✅ | show-once secrets; self-lockout guard when rotating the UI's own key |
-| DNS: nameservers, MagicDNS, split DNS | 👁 display-only | no DNS API in headscale — config.yaml only (mount it for display) |
+| Auth keys / API keys | ✅ | for users or tags; show-once secrets; revoked keys stay listed; self-lockout guard when rotating the UI's own key |
+| OAuth clients, remote client update | ⏳ planned | new in headscale 0.30; planned for the next pre-release |
+| DNS: nameservers, MagicDNS, split DNS | 👁 display-only | set in headscale's config file; shown as headscale reports them, nothing to mount |
 | DNS: custom records | ✅ | via `dns.extra_records_path` (hot-reloaded, no restart) |
 | Webhooks, config-audit logs w/ diffs, flow logs | ❌ | no server-side support; Head-Control keeps its own audit log of UI actions |
 | Tailnet lock, node sharing, HTTPS certs, Services | ❌ | Tailscale-proprietary control-plane features |
@@ -195,8 +208,12 @@ autogroups. Changes accumulate in a draft and are applied in one reviewed save.
 ## Development
 
 ```bash
-# backend (Go ≥1.27): all tests incl. the pinned v0.29.3 API contract test
+# backend (Go ≥1.27): all tests incl. the contract tests against headscale's API document
 go test ./...
+
+# the same client scenario against a real, throwaway headscale 0.30 (it replaces the policy)
+HEADSCALE_LIVE_URL=http://127.0.0.1:8080 HEADSCALE_LIVE_API_KEY=hskey-api-… \
+  go test -run '^TestLive$' ./internal/hsclient
 
 # frontend (Node 26 + pnpm 12)
 cd frontend && pnpm install && pnpm build
@@ -205,21 +222,25 @@ cd frontend && pnpm install && pnpm build
 docker build -t head-control:dev .
 ```
 
-The repository pins headscale's v0.29.3 OpenAPI spec at `testdata/headscale-v0.29.3.swagger.json`
-(unchanged through v0.29.8); a contract test fails if the client and spec ever drift. A separate
+The repository pins headscale's API document for the pre-release it targets at
+`testdata/headscale-v0.30.0-*.yaml`. Contract tests check every request Head-Control sends and every
+type it reads against it, and fail on any operation headscale adds or removes until someone decides
+what to do about it. One scenario of everything Head-Control does with headscale runs against an
+in-memory fake in the unit tests and against a real headscale container in CI. A separate
 workflow fails on known vulnerabilities in the Go toolchain, Go modules or shipped frontend
 packages (`govulncheck`, `pnpm audit --prod`) on every pull request and once a week.
 
 ### Releases
 
-Every push to `dev` publishes `ghcr.io/panagiotis1226/head-control:dev`. Its version follows the
-newest heading in `CHANGELOG.md`, like a release: `0.2.0-dev` while `dev` holds unreleased work,
-and plain `0.2.0` once `dev` and the release have the same content. To release, add a version
-section to `CHANGELOG.md` (e.g. `## [0.2.1] — 2027-01-15`) and merge to `main`: the Release
-workflow notices the new version, runs the tests, publishes the image (`0.2.1`, `0.2`, `latest`,
-`hs-v0.29`), and creates the `v0.2.1` tag and GitHub Release from that changelog section. Merges
-that don't add a version publish nothing. Versions with a suffix (`0.3.0-rc1`) are published as
-pre-releases and never move `latest`.
+This branch (`headscale-0.30`) is not merged into `main` or `dev`. Every push publishes
+`ghcr.io/panagiotis1226/head-control:hs-v0.30-dev`. Adding a pre-release section to `CHANGELOG.md`
+(e.g. `## [0.3.0-alpha.2] — 2027-01-15`) publishes that pre-release: the image `0.3.0-alpha.2`, the
+moving tag `hs-v0.30`, a git tag and a GitHub pre-release. A heading without a pre-release suffix
+is refused here, so this branch never moves `latest`, `0.2`, `dev` or `hs-v0.29`.
+
+When headscale publishes a newer pre-release: replace the API document under `testdata/`, set the
+image tag in `.github/workflows/ci.yaml`, fix what the contract tests and the CI scenario report,
+and cut the next pre-release.
 
 Dependencies: Dependabot opens one grouped pull request a month per ecosystem (Go modules,
 frontend packages, GitHub Actions, Docker base images) against `dev`; nothing merges on its own.
@@ -229,7 +250,7 @@ GitHub Actions are pinned to exact commits, and Dependabot keeps those pins curr
 
 This is a vibe-coded project: the codebase was co-authored with **Claude** (Anthropic's AI),
 which wrote the bulk of the implementation under human direction, with human edits, review, and
-real-world testing on top. The design was researched against the headscale v0.29.3 source and
+real-world testing on top. The design was researched against the headscale source and
 the behavior verified end-to-end against a live headscale server before release — but you should
 weigh the AI co-authorship in your own trust assessment, as with any dependency. Bug reports are
 very welcome; they get fixed the same way the code was written.
