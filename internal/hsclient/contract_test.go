@@ -251,6 +251,10 @@ func callEverything(t *testing.T, c *Client) {
 		"Config":              func() error { _, err := c.Config(ctx, false); return err },
 		"ListTags":            func() error { _, err := c.ListTags(ctx, "1"); return err },
 		"BackfillNodeIPs":     func() error { _, err := c.BackfillNodeIPs(ctx, true); return err },
+		"ListDevices":         func() error { _, err := c.ListDevices(ctx); return err },
+		"GetDevice":           func() error { _, err := c.GetDevice(ctx, "7"); return err },
+		"DeviceUpdateStatus":  func() error { _, err := c.DeviceUpdateStatus(ctx, "7"); return err },
+		"ListTailnetUsers":    func() error { _, err := c.ListTailnetUsers(ctx); return err },
 	}
 	for name, step := range steps {
 		if err := step(); err != nil {
@@ -287,9 +291,20 @@ func TestContractRequests(t *testing.T) {
 
 	sent := map[string]bool{}
 	legacy := map[string]bool{}
+	tailscale := map[string]bool{}
 	for _, r := range requests() {
 		if strings.HasPrefix(r.path, apiV1+"/") {
 			legacy[r.method+" "+r.path] = true
+			continue
+		}
+		// The pinned document describes API v0. The /api/v2 calls are held
+		// to the list in TailscaleOperations here, and to the real server by
+		// the live scenario.
+		if strings.HasPrefix(r.path, apiV2+"/") {
+			if r.method != http.MethodGet {
+				t.Errorf("client sent %s %s: writes go to API v0, which guards them", r.method, r.path)
+			}
+			tailscale[r.method+" "+strings.Replace(r.path, "/device/7", "/device/{id}", 1)] = true
 			continue
 		}
 		key, ok := match(ops, r.method, r.path)
@@ -348,6 +363,13 @@ func TestContractRequests(t *testing.T) {
 	}
 	if !reflect.DeepEqual(legacy, wantLegacy) {
 		t.Errorf("calls to the legacy API: sent %v, declared %v", keys(legacy), keys(wantLegacy))
+	}
+	wantTailscale := map[string]bool{}
+	for _, op := range TailscaleOperations() {
+		wantTailscale[op] = true
+	}
+	if !reflect.DeepEqual(tailscale, wantTailscale) {
+		t.Errorf("calls to /api/v2: sent %v, declared %v", keys(tailscale), keys(wantTailscale))
 	}
 }
 

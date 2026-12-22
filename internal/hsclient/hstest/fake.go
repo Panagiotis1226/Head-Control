@@ -35,6 +35,7 @@ import (
 const (
 	v0 = "/api/headscale/v0"
 	v1 = "/api/v1"
+	v2 = "/api/v2"
 )
 
 // Fake is an in-memory headscale. Create it with New, point an
@@ -68,6 +69,12 @@ type Fake struct {
 	// RemoteUpdates are the nodes, by ID, that allow an update of their
 	// Tailscale client from the server (tailscale set --auto-update).
 	RemoteUpdates map[string]bool
+
+	// Devices is what /api/v2 reports about a node beyond API v0, by node
+	// ID; a node without an entry reports nothing. Updating holds the nodes
+	// with a client update going on.
+	Devices  map[string]hsclient.Device
+	Updating map[string]bool
 
 	// Config is the YAML answer of GET /config.
 	Config string
@@ -400,6 +407,10 @@ func (f *Fake) handle(w http.ResponseWriter, r *http.Request) {
 
 	if strings.HasPrefix(path, v1+"/") {
 		f.handleLegacy(w, r, strings.TrimPrefix(path, v1))
+		return
+	}
+	if strings.HasPrefix(path, v2+"/") && !f.Pre030 {
+		f.handleV2(w, r, strings.TrimPrefix(path, v2))
 		return
 	}
 	if !strings.HasPrefix(path, v0+"/") || f.Pre030 {
@@ -1416,6 +1427,101 @@ func (f *Fake) policyTags() map[string]bool {
 		}
 	}
 	return tags
+}
+
+// ---- the Tailscale-compatible API ----
+
+var reDeviceV2 = regexp.MustCompile(`^/device/([^/]+)(/update-status)?$`)
+
+// tsError answers in Tailscale's error shape, as /api/v2 does.
+func tsError(w http.ResponseWriter, status int, message string) {
+	writeJSON(w, status, map[string]any{"message": message, "status": status})
+}
+
+// handleV2 answers the /api/v2 calls Head-Control makes: reads of what API
+// v0 does not report.
+func (f *Fake) handleV2(w http.ResponseWriter, r *http.Request, path string) {
+	if r.Header.Get("Authorization") != "Bearer "+f.APIKey || f.keyState(f.OwnKey()) != hsclient.KeyStateValid {
+		tsError(w, http.StatusUnauthorized, "API token invalid")
+		return
+	}
+	if r.Method != http.MethodGet {
+		tsError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	device := func(n *hsclient.Node) hsclient.Device {
+		d := f.Devices[n.ID]
+		d.ID = n.ID
+		if r.URL.Query().Get("fields") == "all" {
+			// With every field, an unknown device still has the members.
+			if d.SSHEnabled == nil {
+				off := false
+				d.SSHEnabled = &off
+			}
+			if d.Distro == nil {
+				d.Distro = &hsclient.Distro{}
+			}
+			if d.ClientConnectivity == nil {
+				d.ClientConnectivity = &hsclient.ClientConnectivity{Endpoints: []string{}, Latency: map[string]hsclient.DERPLatency{}}
+			}
+		} else {
+			d.SSHEnabled, d.Distro, d.ClientConnectivity = nil, nil, nil
+		}
+		return d
+	}
+	switch {
+	case path == "/tailnet/-/devices":
+		out := make([]hsclient.Device, 0, len(f.Nodes))
+		for _, n := range f.Nodes {
+			out = append(out, device(n))
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"devices": out})
+	case path == "/tailnet/-/users":
+		out := make([]map[string]any, 0, len(f.Users))
+		for _, u := range f.Users {
+			var last time.Time
+			connected, count := false, 0
+			for _, n := range f.Nodes {
+				if n.Owner.User == nil || n.Owner.User.ID != u.ID {
+					continue
+				}
+				count++
+				connected = connected || n.ConnectedToControl
+				if n.LastSeen != nil && n.LastSeen.After(last) {
+					last = *n.LastSeen
+				}
+			}
+			out = append(out, map[string]any{
+				"id": u.ID, "loginName": u.Name, "displayName": u.DisplayName, "deviceCount": count,
+				"lastSeen": last, "currentlyConnected": connected,
+			})
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"users": out})
+	case reDeviceV2.MatchString(path):
+		m := reDeviceV2.FindStringSubmatch(path)
+		var node *hsclient.Node
+		for _, n := range f.Nodes {
+			if n.ID == m[1] {
+				node = n
+			}
+		}
+		if node == nil {
+			tsError(w, http.StatusNotFound, "no manageable device matching this ID found")
+			return
+		}
+		switch m[2] {
+		case "":
+			writeJSON(w, http.StatusOK, device(node))
+		default:
+			status := hsclient.UpdateStatusNotUpdating
+			if f.Updating[node.ID] {
+				status = hsclient.UpdateStatusUpdating
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"status": status})
+		}
+	default:
+		tsError(w, http.StatusNotFound, "not found")
+	}
 }
 
 // ---- the legacy API ----

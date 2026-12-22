@@ -199,12 +199,13 @@ save.
 | Tailscale console | Head-Control | Notes |
 |---|---|---|
 | Machines list, search, filters | ✅ | with client OS and version, and "update available" |
+| Machine details: Tailscale SSH, distribution, endpoints, relay latency, NAT | ✅ | what the client reports about itself and its network, from headscale's Tailscale-compatible API (`/api/v2`); the progress of a client update too |
 | Rename, tags, delete, expire key | ✅ | plus expire-at-time and never-expire; every write is refused if the machine changed since it was opened |
 | Subnet route & exit-node approval | ✅ | concurrency-guarded (detects mid-air route changes) |
 | Auto-approvers | ✅ | via policy; cross-referenced on the Routes page |
 | Device approval | ✅ | when headscale runs with `node.device_approval`: who waits, approve, take back; auth keys can be "preapproved" |
 | Interactive registrations, SSH checks | ⚠️ by code | headscale has **no list of waiting requests** — the code the device shows is pasted in and looked up, then registered, approved or rejected |
-| Users: create, edit, delete | ✅ | delete previews what goes; a click on a user shows its machines, auth keys and API keys; roles/invites/suspend/SCIM don't exist in headscale |
+| Users: create, edit, delete | ✅ | delete previews what goes; last seen / connected now; a click on a user shows its machines, auth keys and API keys; roles/invites/suspend/SCIM don't exist in headscale |
 | Tags overview | ✅ | every tag a machine has or the policy defines, as headscale reports them; tags on machines that the policy no longer defines are pointed out |
 | ACL editor + syntax check + tests | ✅ | server-side validation incl. `tests`/`sshTests` |
 | Visual ACL editor (rules, groups, tags, hosts, grants, SSH, node attributes, auto-approvers, tests, DERP map) | ✅ beta | comment-preserving HuJSON patching; the forms hold back what headscale 0.30 refuses (checked against a real server in CI); capability buttons for Taildrive, peer relay, setec and TailSQL; rule names/disable are UI-local |

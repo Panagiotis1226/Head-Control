@@ -416,8 +416,9 @@ function AdvancedTab() {
           </ul>
         )}
         <p className="mt-3 text-xs text-slate-400">
-          This is the one call that still uses headscale's legacy API (<Code>/api/v1</Code>), which headscale
-          plans to remove in 0.33.
+          This is the one call that uses headscale's legacy API (<Code>/api/v1</Code>): headscale offers it
+          nowhere else, not in its newer APIs and not in its CLI. Headscale plans to remove <Code>/api/v1</Code>{" "}
+          in 0.33.
         </p>
         {backfillOpen && (
           <ConfirmDialog

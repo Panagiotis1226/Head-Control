@@ -15,6 +15,8 @@ import {
   useDeleteNode,
   useExpireNode,
   useMeta,
+  useDevices,
+  useNodeDetails,
   useNodes,
   useRegisterDevice,
   useRenameNode,
@@ -24,7 +26,7 @@ import {
   useUpdateClient,
   useUsers,
 } from "../api/queries";
-import type { Node } from "../api/types";
+import type { Device, Node } from "../api/types";
 import { PageHeader } from "../components/Layout";
 import {
   CapabilityNotice,
@@ -81,7 +83,7 @@ type Filter =
   | { kind: "is"; value: string }
   | { kind: "registered"; value: string };
 
-function nodeMatches(n: Node, search: string, filters: Filter[], minClient?: string): boolean {
+function nodeMatches(n: Node, search: string, filters: Filter[], minClient?: string, device?: Device): boolean {
   if (search) {
     const hay = [n.name, n.hostname, ...(n.addresses ?? []), ownerLabel(n.owner), n.os, n.clientVersion]
       .join(" ")
@@ -123,6 +125,8 @@ function nodeMatches(n: Node, search: string, filters: Filter[], minClient?: str
               return n.updateAvailable;
             case "client-too-old":
               return clientTooOld(n.clientVersion, minClient);
+            case "ssh":
+              return device?.sshEnabled === true;
             case "pending-routes":
               return subnetRoutesOf(n).pending.length > 0 ||
                 (nodeAdvertisesExit(n) && !nodeIsExitNode(n));
@@ -171,6 +175,10 @@ export function MachinesPage() {
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const deviceApproval = meta?.capabilities.deviceApproval ?? false;
   const minClient = meta?.minClientVersion;
+  // What /api/v2 adds per machine (Tailscale SSH, …), by node ID; absent
+  // when headscale does not answer for it.
+  const { data: deviceList } = useDevices();
+  const devices = useMemo(() => new Map((deviceList ?? []).map((d) => [d.id, d])), [deviceList]);
   const setApproval = useSetApproval();
   const toast = useToast();
 
@@ -191,8 +199,8 @@ export function MachinesPage() {
   };
 
   const filtered = useMemo(
-    () => (nodes ?? []).filter((n) => nodeMatches(n, search, filters, minClient)),
-    [nodes, search, filters, minClient],
+    () => (nodes ?? []).filter((n) => nodeMatches(n, search, filters, minClient, devices.get(n.id))),
+    [nodes, search, filters, minClient, devices],
   );
   const detailNode = (nodes ?? []).find((n) => n.id === detailId);
   // What is ticked and still exists, in the order of the list.
@@ -255,6 +263,7 @@ export function MachinesPage() {
           nodes={nodes ?? []}
           deviceApproval={deviceApproval}
           anyTooOld={(nodes ?? []).some((n) => clientTooOld(n.clientVersion, minClient))}
+          anySsh={(deviceList ?? []).some((d) => d.sshEnabled)}
         />
         {filters.map((f, i) => (
           <Badge key={i} tone="blue">
@@ -319,6 +328,7 @@ export function MachinesPage() {
               node={n}
               deviceApproval={deviceApproval}
               minClient={minClient}
+              device={devices.get(n.id)}
               selected={selected.has(n.id)}
               onSelect={(on) => toggle(n.id, on)}
               onOpen={() => navigate(`/machines/${n.id}`)}
@@ -383,11 +393,13 @@ function FilterPicker({
   nodes,
   deviceApproval,
   anyTooOld,
+  anySsh,
 }: {
   onAdd: (f: Filter) => void;
   nodes: Node[];
   deviceApproval: boolean;
   anyTooOld: boolean;
+  anySsh: boolean;
 }) {
   const users = [...new Set(nodes.flatMap((n) => (n.owner.user ? [userLabel(n.owner.user)] : [])))];
   const tags = [...new Set(nodes.flatMap((n) => n.owner.tags))];
@@ -419,6 +431,7 @@ function FilterPicker({
         <option value="is:never-expires">never expires</option>
         <option value="is:update-available">client update available</option>
         {anyTooOld && <option value="is:client-too-old">client too old for headscale</option>}
+        {anySsh && <option value="is:ssh">runs Tailscale SSH</option>}
       </optgroup>
       <optgroup label="Registered via">
         <option value="registered:authKey">auth key</option>
@@ -447,7 +460,7 @@ function FilterPicker({
   );
 }
 
-function NodeBadges({ n, deviceApproval, minClient }: { n: Node; deviceApproval: boolean; minClient?: string }) {
+function NodeBadges({ n, deviceApproval, minClient, device }: { n: Node; deviceApproval: boolean; minClient?: string; device?: Device }) {
   const routes = subnetRoutesOf(n);
   return (
     <span className="flex flex-wrap gap-1">
@@ -463,6 +476,16 @@ function NodeBadges({ n, deviceApproval, minClient }: { n: Node; deviceApproval:
       {routes.advertised.length > 0 && <Badge tone="blue">Subnet router</Badge>}
       {(routes.pending.length > 0 || (nodeAdvertisesExit(n) && !nodeIsExitNode(n))) && (
         <Badge tone="yellow">Routes pending</Badge>
+      )}
+      {device?.sshEnabled && (
+        <Badge tone="gray" title="This machine runs Tailscale SSH; the policy's SSH rules say who may log in">
+          SSH
+        </Badge>
+      )}
+      {device?.blocksIncomingConnections && (
+        <Badge tone="gray" title="Shields up: this machine takes no connections from the tailnet">
+          Shields up
+        </Badge>
       )}
       {clientTooOld(n.clientVersion, minClient) && (
         <Badge
@@ -504,6 +527,7 @@ function NodeRow({
   node: n,
   deviceApproval,
   minClient,
+  device,
   selected,
   onSelect,
   onOpen,
@@ -514,6 +538,7 @@ function NodeRow({
   node: Node;
   deviceApproval: boolean;
   minClient?: string;
+  device?: Device;
   selected: boolean;
   onSelect: (on: boolean) => void;
   onOpen: () => void;
@@ -545,7 +570,7 @@ function NodeRow({
           )}
         </button>
         <div className="mt-1">
-          <NodeBadges n={n} deviceApproval={deviceApproval} minClient={minClient} />
+          <NodeBadges n={n} deviceApproval={deviceApproval} minClient={minClient} device={device} />
         </div>
       </Td>
       <Td>
@@ -1121,6 +1146,9 @@ function NodeDetail({
     oidc: "OIDC",
   };
   const attributes = Object.entries(n.attributes ?? {});
+  const { data: details } = useNodeDetails(n.id);
+  const device = details?.device;
+  const updating = details?.updateStatus === "updating";
   return (
     <div className="fixed inset-0 z-40 flex justify-end bg-black/30" onClick={onClose}>
       <div
@@ -1134,7 +1162,7 @@ function NodeDetail({
             </h2>
             <p className="text-xs text-slate-500">{n.fqdn || n.hostname}</p>
             <div className="mt-2">
-              <NodeBadges n={n} deviceApproval={deviceApproval} minClient={minClient} />
+              <NodeBadges n={n} deviceApproval={deviceApproval} minClient={minClient} device={device} />
             </div>
           </div>
           <button onClick={onClose} className="rounded-sm p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800">
@@ -1213,8 +1241,13 @@ function NodeDetail({
                   {n.os || "unknown OS"}
                   {n.clientVersion && <span className="ml-1.5 font-mono text-xs text-slate-500">{n.clientVersion}</span>}
                 </span>
-                {n.updateAvailable && <Badge tone="yellow">update available</Badge>}
-                {n.updateAvailable && (
+                {updating && (
+                  <Badge tone="blue" title="A client update was started; this stays until the machine runs a new version">
+                    updating…
+                  </Badge>
+                )}
+                {n.updateAvailable && !updating && <Badge tone="yellow">update available</Badge>}
+                {n.updateAvailable && !updating && (
                   <Button className="px-2 py-0.5 text-xs" onClick={() => onAction("update-client")}>
                     Update client…
                   </Button>
@@ -1230,6 +1263,12 @@ function NodeDetail({
               </p>
             )}
           </DetailRow>
+          {device?.distro?.name && (
+            <DetailRow label="Distribution">
+              {[device.distro.name, device.distro.version, device.distro.codeName && `(${device.distro.codeName})`].filter(Boolean).join(" ")}
+            </DetailRow>
+          )}
+          {device && <Connectivity device={device} online={n.connectedToControl} />}
           <DetailRow label="Registered">
             {registerLabel[n.registerMethod] ?? "unknown"} · {relativeTime(n.created)}
             {n.createdBy && <span className="text-slate-500"> · by {n.createdBy.loginName || `user ${n.createdBy.id}`}</span>}
@@ -1269,6 +1308,90 @@ function NodeDetail({
         </dl>
       </div>
     </div>
+  );
+}
+
+/** What the machine found out about its own network, as headscale's /api/v2 reports it. */
+function Connectivity({ device, online }: { device: Device; online: boolean }) {
+  const c = device.clientConnectivity;
+  const regions = Object.entries(c?.latency ?? {}).sort((a, b) => a[1].latencyMs - b[1].latencyMs);
+  const supports = c?.clientSupports;
+  // A machine that never connected reports none of this.
+  const reported = !!c && (c.endpoints.length > 0 || regions.length > 0 || !!supports?.udp || !!supports?.ipv6);
+  return (
+    <>
+      <DetailRow label="Tailscale SSH">
+        {device.sshEnabled === null ? (
+          <span className="text-slate-400">unknown</span>
+        ) : device.sshEnabled ? (
+          <>
+            <Badge tone="green">on</Badge>
+            <span className="ml-2 text-xs text-slate-500">the policy's SSH rules say who may log in</span>
+          </>
+        ) : (
+          <span className="text-slate-500">off</span>
+        )}
+        {device.blocksIncomingConnections && (
+          <p className="mt-1 text-xs text-slate-500">Shields up: the machine takes no connections from the tailnet.</p>
+        )}
+      </DetailRow>
+      <DetailRow label="Connectivity">
+        {!reported ? (
+          <span className="text-slate-400">
+            {online ? "nothing reported yet" : "not reported (the machine has not connected with a client that reports it)"}
+          </span>
+        ) : (
+          <div className="space-y-2">
+            {c.endpoints.length > 0 && (
+              <div>
+                <p className="text-xs text-slate-500">Reachable directly at</p>
+                <ul className="font-mono text-xs">
+                  {c.endpoints.map((e) => (
+                    <li key={e}>{e}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            {regions.length > 0 && (
+              <div>
+                <p className="text-xs text-slate-500">Relay (DERP) regions, by delay</p>
+                <ul className="text-xs">
+                  {regions.map(([name, l]) => (
+                    <li key={name} className="flex items-center gap-2">
+                      <span className="w-14 text-right font-mono">{l.latencyMs.toFixed(l.latencyMs < 10 ? 1 : 0)} ms</span>
+                      <span>{name}</span>
+                      {l.preferred && <Badge tone="blue">home</Badge>}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            <div className="flex flex-wrap gap-1">
+              {(
+                [
+                  ["UDP", supports?.udp],
+                  ["IPv6", supports?.ipv6],
+                  ["UPnP", supports?.upnp],
+                  ["NAT-PMP", supports?.pmp],
+                  ["PCP", supports?.pcp],
+                  ["hairpinning", supports?.hairPinning ?? false],
+                ] as const
+              ).map(([label, ok]) => (
+                <Badge key={label} tone={ok ? "green" : "gray"} title={ok ? `${label}: available` : `${label}: not available`}>
+                  {ok ? "✓" : "–"} {label}
+                </Badge>
+              ))}
+            </div>
+            {c.mappingVariesByDestIP && (
+              <p className="text-xs text-amber-700 dark:text-amber-400">
+                Behind a NAT that changes its port per destination: direct connections are less likely, traffic may go
+                through a relay.
+              </p>
+            )}
+          </div>
+        )}
+      </DetailRow>
+    </>
   );
 }
 

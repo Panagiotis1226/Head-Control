@@ -10,6 +10,14 @@ Head-Control 0.3 speaks **`/api/headscale/v0`**, the API headscale 0.30 introduc
 does not have it, and headscale plans to remove the older `/api/v1` in 0.33, so the two lines of
 Head-Control are not interchangeable: 0.3 for headscale 0.30, 0.2.x for headscale 0.29.
 
+Which of headscale's three APIs Head-Control uses, and for what:
+
+| API | Used for |
+|---|---|
+| `/api/headscale/v0` | Everything it can do: every list, and every write. Its writes are guarded by revisions and its refusals say what is wrong. |
+| `/api/v2` (the part of Tailscale's API headscale serves) | Reads of what v0 does not report: what a machine says about itself and its network (Tailscale SSH, distribution, endpoints, relay latency, NAT), the progress of a client update, and when a user was last seen. If headscale does not answer for these, the pages work without them. |
+| `/api/v1` (legacy, removed in headscale 0.33) | One call: `POST /api/v1/node/backfillips` (Settings → Advanced). Headscale has it nowhere else — not in v0, not in v2, not in its CLI. |
+
 Head-Control asks the server for its version at runtime. Against a headscale older than 0.30 the
 UI names the version it found and says to use Head-Control 0.2.x; against a headscale newer than
 the one it was tested with it shows a warning and keeps working as far as the API still matches.
@@ -43,8 +51,10 @@ against it in three ways:
   seconds, `api.rate_limit`). Head-Control is one address for all its users. Normal use stays far
   below the limit; when it is hit, a request is retried once if headscale names a short wait, and
   otherwise the UI says that the limit refused it and for how long.
-- **One call on the legacy API.** Backfilling node addresses has no form in API v0; that single
-  call still goes to `/api/v1`.
+- **One call on the legacy API.** Assigning missing addresses (after `prefixes` changed, or after
+  0.30's new defaults added an address family) exists only as `POST /api/v1/node/backfillips`:
+  headscale has no form of it in API v0 or `/api/v2`, and removed the CLI command. Head-Control
+  uses `/api/v1` for nothing else.
 
 ## Policy modes
 

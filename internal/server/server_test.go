@@ -1012,6 +1012,79 @@ func TestHeadscaleConfigPassesThrough(t *testing.T) {
 	}
 }
 
+func TestDeviceDetailsFromTailscaleAPI(t *testing.T) {
+	env := newTestEnv(t, nil)
+	env.login()
+	alice := env.fake.AddUser("alice")
+	bob := env.fake.AddUser("bob")
+	laptop := env.fake.AddNode(alice, "laptop")
+	plain := env.fake.AddNode(alice, "plain")
+	on, seen := true, time.Now().Add(-time.Hour).UTC().Truncate(time.Second)
+	env.fake.Mu.Lock()
+	laptop.ConnectedToControl, plain.LastSeen = true, &seen
+	env.fake.Devices = map[string]hsclient.Device{laptop.ID: {
+		SSHEnabled: &on,
+		Distro:     &hsclient.Distro{Name: "ubuntu", Version: "26.04", CodeName: "resolute"},
+		ClientConnectivity: &hsclient.ClientConnectivity{
+			Endpoints: []string{"203.0.113.7:41641"},
+			Latency:   map[string]hsclient.DERPLatency{"Frankfurt": {LatencyMs: 12.5, Preferred: true}, "Paris": {LatencyMs: 20}},
+		},
+	}}
+	env.fake.Updating = map[string]bool{laptop.ID: true}
+	env.fake.Mu.Unlock()
+
+	listed := decode[struct {
+		Devices []hsclient.Device `json:"devices"`
+	}](t, env.do("GET", "/api/hs/devices", nil, false))
+	byID := map[string]hsclient.Device{}
+	for _, d := range listed.Devices {
+		byID[d.ID] = d
+	}
+	if d := byID[laptop.ID]; d.SSHEnabled == nil || !*d.SSHEnabled || d.Distro.Name != "ubuntu" || len(d.ClientConnectivity.Endpoints) != 1 {
+		t.Errorf("laptop: %+v", d)
+	}
+	if d := byID[plain.ID]; d.SSHEnabled == nil || *d.SSHEnabled || len(d.ClientConnectivity.Endpoints) != 0 {
+		t.Errorf("a machine that reports nothing: %+v", d)
+	}
+
+	detail := decode[struct {
+		Device       hsclient.Device `json:"device"`
+		UpdateStatus string          `json:"updateStatus"`
+	}](t, env.do("GET", "/api/hs/nodes/"+laptop.ID+"/details", nil, false))
+	if detail.Device.ID != laptop.ID || !detail.Device.ClientConnectivity.Latency["Frankfurt"].Preferred || detail.UpdateStatus != "updating" {
+		t.Errorf("details: %+v", detail)
+	}
+	resp := env.do("GET", "/api/hs/nodes/9999/details", nil, false)
+	resp.Body.Close()
+	if resp.StatusCode != 404 {
+		t.Errorf("details of an unknown machine: got %d, want 404", resp.StatusCode)
+	}
+
+	activity := decode[struct {
+		Users []hsclient.TailnetUser `json:"users"`
+	}](t, env.do("GET", "/api/hs/users/activity", nil, false))
+	got := map[string]hsclient.TailnetUser{}
+	for _, u := range activity.Users {
+		got[u.ID] = u
+	}
+	if a := got[alice.ID]; !a.CurrentlyConnected || a.DeviceCount != 2 || a.LastSeen == nil {
+		t.Errorf("alice: %+v", a)
+	}
+	// A user without machines was never seen: no time rather than year 1.
+	if b := got[bob.ID]; b.CurrentlyConnected || b.DeviceCount != 0 || b.LastSeen != nil {
+		t.Errorf("bob: %+v", b)
+	}
+
+	resp = env.do("GET", "/api/hs/devices", nil, false)
+	resp.Body.Close()
+	env2 := newTestEnv(t, nil)
+	resp = env2.do("GET", "/api/hs/devices", nil, false)
+	resp.Body.Close()
+	if resp.StatusCode != 401 {
+		t.Errorf("before login: got %d, want 401", resp.StatusCode)
+	}
+}
+
 func TestBasePathServing(t *testing.T) {
 	env := newTestEnv(t, func(c *config.Config) { c.BasePath = "/admin" })
 

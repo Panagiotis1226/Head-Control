@@ -12,9 +12,10 @@ import {
   useDeleteUser,
   usePolicy,
   useUpdateUser,
+  useUserActivity,
   useUsers,
 } from "../api/queries";
-import type { DeletedUser, NodeRef, User } from "../api/types";
+import type { DeletedUser, NodeRef, User, UserActivity } from "../api/types";
 import { PageHeader } from "../components/Layout";
 import {
   CapabilityNotice,
@@ -31,13 +32,14 @@ import {
   Field,
   Input,
   Modal,
+  OnlineDot,
   RowMenu,
   Table,
   Td,
   Th,
   useToast,
 } from "../components/ui";
-import { relativeTime, userLabel } from "../lib/format";
+import { absoluteTime, relativeTime, userLabel } from "../lib/format";
 import { UserDetail } from "./UserDetail";
 
 // Starts with a letter; letters/digits/hyphens/dots/underscores; at most one
@@ -50,6 +52,9 @@ const isOidcUser = (u: User) => u.provider === "oidc";
 
 export function UsersPage() {
   const { data: users, isLoading } = useUsers();
+  // When each user was last seen (from headscale's /api/v2); absent when it does not answer.
+  const { data: activityList } = useUserActivity();
+  const activity = new Map((activityList ?? []).map((a) => [a.id, a]));
   const navigate = useNavigate();
   const [modal, setModal] = useState<
     | { kind: "create" }
@@ -98,6 +103,7 @@ export function UsersPage() {
               <Th>Email</Th>
               <Th>Provider</Th>
               <Th>Machines</Th>
+              <Th>Last seen</Th>
               <Th>Created</Th>
               <Th className="w-10" />
             </>
@@ -107,6 +113,7 @@ export function UsersPage() {
             <UserRow
               key={u.id}
               user={u}
+              activity={activity.get(u.id)}
               onOpen={() => setDetailId(u.id)}
               onMachines={() => navigate(`/machines?user=${encodeURIComponent(userLabel(u))}`)}
               onAction={(kind) => setModal({ kind, user: u })}
@@ -169,11 +176,13 @@ function Avatar({ user }: { user: User }) {
 
 function UserRow({
   user: u,
+  activity,
   onOpen,
   onMachines,
   onAction,
 }: {
   user: User;
+  activity?: UserActivity;
   onOpen: () => void;
   onMachines: () => void;
   onAction: (kind: "edit" | "delete") => void;
@@ -230,6 +239,19 @@ function UserRow({
         >
           {u.nodeCount}
         </button>
+      </Td>
+      <Td>
+        {!activity ? (
+          <span className="text-xs text-slate-400">—</span>
+        ) : activity.currentlyConnected ? (
+          <span className="flex items-center gap-1.5 text-xs text-slate-500">
+            <OnlineDot online /> connected
+          </span>
+        ) : (
+          <span className="text-xs text-slate-500" title={absoluteTime(activity.lastSeen)}>
+            {activity.lastSeen ? relativeTime(activity.lastSeen) : "never"}
+          </span>
+        )}
       </Td>
       <Td>
         <span className="text-xs text-slate-500">{relativeTime(u.created)}</span>

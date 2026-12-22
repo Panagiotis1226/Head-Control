@@ -15,11 +15,13 @@ import type {
   AuthKey,
   AuthRequest,
   DeletedUser,
+  Device,
   DnsRecord,
   DnsState,
   Handoff,
   Meta,
   Node,
+  NodeDetails,
   OAuthClient,
   Overview,
   PolicySaveResult,
@@ -30,6 +32,7 @@ import type {
   PolicyVersion,
   Tag,
   User,
+  UserActivity,
 } from "./types";
 
 // Note: refetchIntervalInBackground defaults to false in TanStack Query, so
@@ -97,6 +100,37 @@ export const useApiKeys = () =>
         "/api/hs/apikeys",
       ),
     refetchInterval: 60_000,
+  });
+
+// What only headscale's /api/v2 reports. These are extras: a page works
+// without them, so failures are not retried and not shown as errors.
+
+/** Per machine: Tailscale SSH, distribution, endpoints, DERP latency. */
+export const useDevices = () =>
+  useQuery({
+    queryKey: ["devices"],
+    queryFn: async () => (await get<{ devices: Device[] }>("/api/hs/devices")).devices,
+    refetchInterval: 60_000,
+    retry: false,
+  });
+
+/** One machine's detail and whether a client update is going on; polled faster while one is. */
+export const useNodeDetails = (id: string | undefined) =>
+  useQuery({
+    queryKey: ["node-details", id],
+    queryFn: () => get<NodeDetails>(`/api/hs/nodes/${id}/details`),
+    enabled: !!id,
+    retry: false,
+    refetchInterval: (q) => (q.state.data?.updateStatus === "updating" ? 5_000 : 30_000),
+  });
+
+/** When each user was last seen. */
+export const useUserActivity = () =>
+  useQuery({
+    queryKey: ["user-activity"],
+    queryFn: async () => (await get<{ users: UserActivity[] }>("/api/hs/users/activity")).users,
+    refetchInterval: 60_000,
+    retry: false,
   });
 
 /** The configuration headscale runs with: YAML, every key with its documentation. */
@@ -287,7 +321,7 @@ export const useSetApproval = () =>
 
 /** Asks the machine to update its Tailscale client; answers once it started. */
 export const useUpdateClient = () =>
-  useInvalidating([["nodes"]], (v: { id: string }) => post<{ node: Node }>(`/api/hs/nodes/${v.id}/update-client`));
+  useInvalidating([["nodes"], ["node-details"]], (v: { id: string }) => post<{ node: Node }>(`/api/hs/nodes/${v.id}/update-client`));
 
 export const useBackfillIps = () =>
   useInvalidating([["nodes"]], () =>

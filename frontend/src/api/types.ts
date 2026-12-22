@@ -125,6 +125,42 @@ export interface ApiKey {
   removal: string | null;
 }
 
+/**
+ * What headscale's Tailscale-compatible API (/api/v2) reports about a machine
+ * beyond the Node of API v0. `id` is the node's ID.
+ */
+export interface Device {
+  id: string;
+  /** Runs Tailscale SSH; null when unknown. */
+  sshEnabled: boolean | null;
+  /** "Shields up": takes no connections from the tailnet. */
+  blocksIncomingConnections: boolean;
+  keyExpiryDisabled: boolean;
+  distro: { name: string; version: string; codeName: string } | null;
+  clientConnectivity: {
+    /** Addresses (ip:port) peers can try to reach the machine at directly. */
+    endpoints: string[];
+    /** Behind a NAT that gives every destination another port. */
+    mappingVariesByDestIP: boolean;
+    /** Delay to each DERP region, by region name. */
+    latency: Record<string, { latencyMs: number; preferred?: boolean }>;
+    clientSupports: { hairPinning: boolean | null; ipv6: boolean; pcp: boolean; pmp: boolean; udp: boolean; upnp: boolean };
+  } | null;
+}
+
+export interface NodeDetails {
+  device: Device;
+  updateStatus: "updating" | "not-updating" | string;
+}
+
+/** When a user was last seen, from /api/v2. */
+export interface UserActivity {
+  id: string;
+  deviceCount: number;
+  lastSeen: string | null;
+  currentlyConnected: boolean;
+}
+
 /** A tag a machine has or the policy in force defines. */
 export interface Tag {
   tag: string;

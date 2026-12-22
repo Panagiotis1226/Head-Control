@@ -65,6 +65,18 @@ func UnusedOperations() map[string]string {
 	return map[string]string{}
 }
 
+// TailscaleOperations lists the calls that go to /api/v2, the part of
+// Tailscale's API headscale serves: what API v0 does not report. Everything
+// v0 can do goes to v0.
+func TailscaleOperations() []string {
+	return []string{
+		"GET /api/v2/tailnet/-/devices",         // ListDevices
+		"GET /api/v2/device/{id}",               // GetDevice
+		"GET /api/v2/device/{id}/update-status", // DeviceUpdateStatus
+		"GET /api/v2/tailnet/-/users",           // ListTailnetUsers
+	}
+}
+
 // LegacyOperations lists the calls that still go to the frozen /api/v1,
 // because API v0 has no form of them. Headscale removes /api/v1 in 0.33.
 func LegacyOperations() []string {

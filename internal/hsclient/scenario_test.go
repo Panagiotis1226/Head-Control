@@ -249,6 +249,47 @@ func scenario(t *testing.T, base, key string) {
 		t.Errorf("ListNodes of the user = %d nodes, %v", len(list), err)
 	}
 
+	// --- what only /api/v2 reports about the node and its user ---
+	devices, err := c.ListDevices(ctx)
+	var device *hsclient.Device
+	for i := range devices {
+		if devices[i].ID == node.ID {
+			device = &devices[i]
+		}
+	}
+	if err != nil || device == nil {
+		t.Fatalf("ListDevices: the node is not among %d devices, %v", len(devices), err)
+	}
+	// A made-up node reports nothing, but with fields=all the members are there.
+	if device.SSHEnabled == nil || device.Distro == nil || device.ClientConnectivity == nil || device.ClientConnectivity.Endpoints == nil {
+		t.Errorf("ListDevices with every field: %+v", device)
+	}
+	if one, err := c.GetDevice(ctx, node.ID); err != nil || one.ID != node.ID || one.ClientConnectivity == nil {
+		t.Errorf("GetDevice = %+v, %v", one, err)
+	}
+	if _, err := c.GetDevice(ctx, "999999"); !hsclient.IsNotFound(err) {
+		t.Errorf("a device that does not exist: want not found, got %v", err)
+	}
+	if status, err := c.DeviceUpdateStatus(ctx, node.ID); err != nil || status != hsclient.UpdateStatusNotUpdating {
+		t.Errorf("DeviceUpdateStatus = %q, %v", status, err)
+	}
+	tailnetUsers, err := c.ListTailnetUsers(ctx)
+	seen := false
+	for _, u := range tailnetUsers {
+		if u.ID == user.ID {
+			seen = true
+			if u.DeviceCount != 1 || u.CurrentlyConnected {
+				t.Errorf("ListTailnetUsers: the user: %+v", u)
+			}
+		}
+	}
+	if err != nil || !seen {
+		t.Errorf("ListTailnetUsers: the user is not among %d users, %v", len(tailnetUsers), err)
+	}
+	if _, err := bad.ListDevices(ctx); !hsclient.IsUnauthenticated(err) {
+		t.Errorf("/api/v2 with a wrong key: want unauthenticated, got %v", err)
+	}
+
 	first := node.Revision
 	name := "renamed-" + suffix
 	node, err = c.UpdateNode(ctx, node.ID, first, hsclient.NodeUpdate{Name: &name})

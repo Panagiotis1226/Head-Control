@@ -29,6 +29,9 @@ const (
 	// apiV1 is the frozen API of headscale 0.29 and earlier, removed in
 	// 0.33. Only the calls v0 has no form of still go there.
 	apiV1 = "/api/v1"
+	// apiV2 is the part of Tailscale's API headscale 0.30 serves. It is
+	// used for what API v0 does not report (see v2.go).
+	apiV2 = "/api/v2"
 
 	// pageSize is the largest page headscale serves. One request then covers
 	// any tailnet up to 1000 rows, which matters under its rate limit.
@@ -149,6 +152,9 @@ type call struct {
 	ifMatch string
 	// legacy sends the call to /api/v1 instead of v0.
 	legacy bool
+	// v2 sends the call to /api/v2, the part of Tailscale's API headscale
+	// serves, instead of v0.
+	v2 bool
 	// noAuth leaves the API key out, for the calls that need none.
 	noAuth bool
 	// accept overrides the Accept header (default application/json).
@@ -195,6 +201,9 @@ func (c *Client) send(ctx context.Context, cl call, out any) (*reply, error) {
 
 func (c *Client) once(ctx context.Context, cl call, payload []byte) (*reply, error) {
 	root := apiV0
+	if cl.v2 {
+		root = apiV2
+	}
 	if cl.legacy {
 		root = apiV1
 	}
