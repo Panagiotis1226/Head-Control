@@ -2,6 +2,10 @@
 # Once a month, one grouped pull request per ecosystem, against dev (the
 # branch everything is tested on before it reaches main). CI and the
 # vulnerability scan run on each pull request.
+#
+# Dependabot reads this file from the default branch only, so the entries for
+# headscale-0.30 (the long-lived branch for headscale 0.30, never merged into
+# dev or main) are here too, at the end.
 version: 2
 updates:
   - package-ecosystem: gomod
@@ -47,5 +51,48 @@ updates:
         patterns: ["*"]
     ignore:
       # Node majors are chosen by hand: only even-numbered releases become LTS.
+      - dependency-name: node
+        update-types: ["version-update:semver-major"]
+
+  # ---- headscale-0.30: the same four groups, against that branch ----
+
+  - package-ecosystem: gomod
+    directory: /
+    target-branch: headscale-0.30
+    schedule:
+      interval: monthly
+    groups:
+      go-modules-hs030:
+        patterns: ["*"]
+    ignore:
+      - dependency-name: modernc.org/libc
+
+  - package-ecosystem: npm
+    directory: /frontend
+    target-branch: headscale-0.30
+    schedule:
+      interval: monthly
+    groups:
+      frontend-hs030:
+        patterns: ["*"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: headscale-0.30
+    schedule:
+      interval: monthly
+    groups:
+      actions-hs030:
+        patterns: ["*"]
+
+  - package-ecosystem: docker
+    directory: /
+    target-branch: headscale-0.30
+    schedule:
+      interval: monthly
+    groups:
+      base-images-hs030:
+        patterns: ["*"]
+    ignore:
       - dependency-name: node
         update-types: ["version-update:semver-major"]

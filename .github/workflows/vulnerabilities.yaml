@@ -1,8 +1,12 @@
 name: Vulnerability scan
 
-# Runs on every pull request and every push to main or dev, and once a week on
-# main, so an advisory published after the last change still shows up. A
-# failed scheduled run is reported to the repository owner by GitHub.
+# Runs on every pull request and every push to main or dev, and once a week,
+# so an advisory published after the last change still shows up. A failed
+# scheduled run is reported to the repository owner by GitHub.
+#
+# GitHub starts scheduled runs from the default branch only, so the weekly run
+# also checks out and scans headscale-0.30, the long-lived branch for
+# headscale 0.30 (its own copy of this workflow covers its pushes).
 on:
   push:
     branches: [main, dev]
@@ -18,9 +22,18 @@ jobs:
   # Fails when the Go toolchain, a Go module or a shipped frontend package
   # has a known vulnerability, so outdated versions cannot reach main unnoticed.
   vulnerabilities:
+    name: vulnerabilities${{ matrix.ref && format(' ({0})', matrix.ref) || '' }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # "" is the commit the run is for. The weekly run and a manual run
+        # scan headscale-0.30 as well.
+        ref: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["", "headscale-0.30"]' || '[""]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ matrix.ref }}
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "1.27"
