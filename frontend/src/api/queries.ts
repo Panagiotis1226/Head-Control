@@ -99,6 +99,15 @@ export const useApiKeys = () =>
     refetchInterval: 60_000,
   });
 
+/** The configuration headscale runs with: YAML, every key with its documentation. */
+export const useHeadscaleConfig = () =>
+  useQuery({
+    queryKey: ["headscale-config"],
+    queryFn: () => get<{ yaml: string }>("/api/hs/config"),
+    // It only changes when headscale restarts.
+    staleTime: 60_000,
+  });
+
 /** Every tag a machine has or the policy in force defines, with its machines. */
 export const useTags = (enabled = true) =>
   useQuery({

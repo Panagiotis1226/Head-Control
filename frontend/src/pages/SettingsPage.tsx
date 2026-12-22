@@ -1,5 +1,6 @@
-// Settings: server status + integrations, audit log with export, and the
-// advanced tools (backfill IPs, debug node, purge).
+// Settings: server status + integrations, headscale's configuration
+// (HeadscaleConfig.tsx), audit log with export, and the advanced tools
+// (backfill IPs, debug node, purge).
 
 import { useState, type ReactNode } from "react";
 import {
@@ -34,18 +35,20 @@ import {
   useToast,
 } from "../components/ui";
 import { absoluteTime, durationWords, relativeTime } from "../lib/format";
+import { HeadscaleConfigTab } from "./HeadscaleConfig";
 
-type Tab = "server" | "audit" | "advanced";
+type Tab = "server" | "config" | "audit" | "advanced";
 
 export function SettingsPage() {
   const [tab, setTab] = useState<Tab>("server");
   return (
     <>
       <PageHeader title="Settings" />
-      <div className="mb-4 flex max-w-md gap-1 rounded-md bg-slate-100 p-1 dark:bg-slate-800">
+      <div className="mb-4 flex max-w-xl gap-1 rounded-md bg-slate-100 p-1 dark:bg-slate-800">
         {(
           [
             ["server", "Server"],
+            ["config", "Headscale"],
             ["audit", "Audit log"],
             ["advanced", "Advanced"],
           ] as const
@@ -64,6 +67,7 @@ export function SettingsPage() {
         ))}
       </div>
       {tab === "server" && <ServerTab />}
+      {tab === "config" && <HeadscaleConfigTab />}
       {tab === "audit" && <AuditTab />}
       {tab === "advanced" && <AdvancedTab />}
     </>

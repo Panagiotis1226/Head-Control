@@ -203,6 +203,7 @@ autogroups. Changes accumulate in a draft and are applied in one reviewed save.
 | OAuth clients | ✅ | scopes and tags; show-once secret with the ready-made token command and the `tskey-client-…?baseURL=` form that joins nodes |
 | Remote client update | ✅ | "Update client" on a machine with an update; a refusal is shown with headscale's reason. Clients older than Tailscale 1.86 (which headscale 0.30 no longer lets connect) are marked |
 | Bulk actions | ✅ | approve, update client, expire on selected machines — one paced request each, with a result per machine; delete stays single |
+| Server configuration | 👁 display-only | Settings → Headscale: what headscale runs with, every key with headscale's own documentation, searchable; secrets are never sent by headscale |
 | DNS: nameservers, MagicDNS, split DNS | 👁 display-only | set in headscale's config file; shown as headscale reports them, nothing to mount |
 | DNS: custom records | ✅ | via `dns.extra_records_path` (hot-reloaded, no restart) |
 | Webhooks, config-audit logs w/ diffs, flow logs | ❌ | no server-side support; Head-Control keeps its own audit log of UI actions |

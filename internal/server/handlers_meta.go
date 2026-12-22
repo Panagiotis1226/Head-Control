@@ -60,6 +60,19 @@ func (s *Server) handleMeta(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// handleHeadscaleConfig returns the configuration headscale runs with, as
+// headscale documents it: YAML with the keys of its configuration file,
+// each with its documentation as a comment. Headscale replaces secrets with
+// "<redacted>" before it answers, so none passes through here.
+func (s *Server) handleHeadscaleConfig(w http.ResponseWriter, r *http.Request) {
+	text, err := s.hs.Config(r.Context(), true)
+	if err != nil {
+		writeUpstreamErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"yaml": text})
+}
+
 // handleListTags returns every tag a machine has or the policy in force
 // defines, with the machines that have it.
 func (s *Server) handleListTags(w http.ResponseWriter, r *http.Request) {

@@ -990,6 +990,28 @@ func TestAPIKeyOwnerAndFirstSeen(t *testing.T) {
 	}
 }
 
+func TestHeadscaleConfigPassesThrough(t *testing.T) {
+	env := newTestEnv(t, nil)
+
+	resp := env.do("GET", "/api/hs/config", nil, false)
+	resp.Body.Close()
+	if resp.StatusCode != 401 {
+		t.Fatalf("before login: got %d, want 401", resp.StatusCode)
+	}
+
+	env.login()
+	env.fake.Mu.Lock()
+	env.fake.Config = "# Where the policy is kept.\npolicy:\n\n  # One of: `file`, `database`.\n  mode: database\noidc:\n  client_secret: <redacted>\n"
+	want := env.fake.Config
+	env.fake.Mu.Unlock()
+	out := decode[struct {
+		YAML string `json:"yaml"`
+	}](t, env.do("GET", "/api/hs/config", nil, false))
+	if out.YAML != want {
+		t.Fatalf("config: got %q, want %q", out.YAML, want)
+	}
+}
+
 func TestBasePathServing(t *testing.T) {
 	env := newTestEnv(t, func(c *config.Config) { c.BasePath = "/admin" })
 

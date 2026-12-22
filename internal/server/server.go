@@ -201,6 +201,7 @@ func (s *Server) apiRoutes(r chi.Router) {
 		r.Get("/handoffs", s.handleListHandoffs)
 
 		r.Get("/hs/tags", s.handleListTags)
+		r.Get("/hs/config", s.handleHeadscaleConfig)
 
 		r.Get("/hs/authkeys", s.handleListAuthKeys)
 		r.Post("/hs/authkeys", s.handleCreateAuthKey)
