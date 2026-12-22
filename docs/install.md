@@ -42,7 +42,8 @@ Open `http://host:8000` and log in.
 
 Terminate TLS in front of Head-Control. Two common shapes:
 
-- **Own subdomain** — proxy `admin.example.com` → `head-control:8000`. No extra config.
+- **Own subdomain (the safer of the two)** — proxy `admin.example.com` → `head-control:8000`. No
+  extra config.
 - **Same domain as headscale** — serve the UI under a path on the headscale domain:
   set `BASE_PATH=/head-control` and route `/head-control*` → `head-control:8000`, everything else
   → headscale. See `deploy/examples/full-stack/` for a complete compose with Caddy.
@@ -51,6 +52,22 @@ Terminate TLS in front of Head-Control. Two common shapes:
   (`node.device_approval`), it is where a device that waits for approval is sent, and the page
   tells the person what happens next. With the UI at `/admin` they would get the Head-Control
   login instead. Head-Control logs a warning at start when `BASE_PATH` is `/admin`.
+
+**Why its own subdomain is safer.** On a shared domain the browser treats Head-Control and
+headscale's own pages (`/admin`, `/register/…`, the OIDC pages) as one site: with
+`COOKIE_SECURE=true` it sends the admin's session cookie to headscale as well, and a script on any
+page of that domain could use the admin's session. No such flaw is known in headscale's pages, and
+the shared domain is fine for a home setup; for anything exposed to people you do not know, give
+the UI its own name. In Caddy that is a second site instead of a path, with no `BASE_PATH`:
+
+```
+admin.example.com {
+	reverse_proxy head-control:8000
+}
+headscale.example.com {
+	reverse_proxy headscale:8080
+}
+```
 
 Head-Control only ever talks to headscale server-side, so there is **no CORS to configure** —
 ever — regardless of which shape you pick.

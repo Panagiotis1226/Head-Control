@@ -7,6 +7,10 @@ on:
     branches: [headscale-0.30]
   pull_request:
 
+# Nothing here writes to the repository or publishes anything.
+permissions:
+  contents: read
+
 jobs:
   frontend:
     runs-on: ubuntu-latest

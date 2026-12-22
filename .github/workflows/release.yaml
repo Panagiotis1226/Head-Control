@@ -45,7 +45,7 @@ jobs:
           else
             # Newest released version: the first "## [x.y.z...]" heading
             # ("## [Unreleased]" is skipped because it does not start with a digit).
-            version=$(grep -m1 -oP '^## \[\K[0-9]+\.[0-9]+\.[0-9]+[^\]]*(?=\])' CHANGELOG.md || true)
+            version=$(grep -m1 -oP '^## \[\K[0-9][^\]]*(?=\])' CHANGELOG.md || true)
             if [ -z "$version" ]; then
               echo "No version heading in CHANGELOG.md; nothing to release."
               publish=false
@@ -56,6 +56,13 @@ jobs:
               echo "Releasing v$version."
               publish=true
             fi
+          fi
+          # The version becomes a git tag and image tags, so it is exactly
+          # x.y.z or x.y.z-suffix with dot-separated letters and digits. Anything
+          # else (a space, a comma, another tag's name) stops here.
+          if [ -n "$version" ] && ! printf '%s\n' "$version" | grep -qxP '[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?'; then
+            echo "::error::\"$version\" is not a version this workflow releases (x.y.z-alpha.N)."
+            exit 1
           fi
           case "$version" in *-*) prerelease=true ;; *) prerelease=false ;; esac
           # This branch only ever publishes pre-releases.

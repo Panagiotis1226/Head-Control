@@ -2,6 +2,11 @@
 # Not /admin: headscale 0.30 uses it itself (with device approval on, it sends
 # a device that waits for approval there).
 # Caddy handles headscale's non-standard WebSocket upgrade automatically.
+#
+# One origin is the simple setup, not the safest one: the browser treats the UI
+# and headscale's own pages as one site. For anything exposed to people you do
+# not know, give the UI its own hostname (two sites, no BASE_PATH) — see
+# docs/install.md, "Behind a reverse proxy".
 headscale.example.com {
 	reverse_proxy /head-control* head-control:8000
 	reverse_proxy headscale:8080
