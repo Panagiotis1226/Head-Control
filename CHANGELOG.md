@@ -6,11 +6,48 @@ All notable changes to Head-Control are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0-alpha.4] — 2026-12-22
+
+Fourth pre-release for **headscale 0.30**: the results of a security review of this branch. It
+found nothing serious — two low-severity bugs that came with the move to headscale's new API, and
+hardening. Built and tested against headscale v0.30.0-beta.1; published as
+`ghcr.io/panagiotis1226/head-control:0.3.0-alpha.4` and under `hs-v0.30`.
+
+### Upgrade notes
+- **The database files become readable by their owner only** (mode 600, set at start). With a
+  bind mount for `/data`, a backup script that reads `headcontrol.db` as another host user now
+  needs `sudo` or uid 65532.
+- **`HEADSCALE_URL` has to be the final address.** A redirect is no longer followed: if a proxy
+  redirects `http://` to `https://`, set the `https://` address. Settings and the start-up log
+  name the target when this happens.
+- If the audit log or the registration history may hold errors from a time headscale was
+  unreachable (0.3.0-alpha.1 to -alpha.3), they can contain a registration code in full. A code is
+  only useful while the device still waits; to be sure, clear the audit log under Settings.
+
 ### Security
+- **A registration code could be stored in full.** When headscale did not answer, the error text
+  named the whole request address, code included, and it went into the audit log, the
+  registration history and the export. An unanswered call now names headscale's host and the
+  reason only, and every error about a code shows its shortened form.
+- **The shortened code is quoted in the "CLI equivalent"** of the audit log, like every other
+  value. What is pasted as a code is not checked before it is sent, and its first characters were
+  written into the command line as they were.
+- **Profile pictures load only when asked for.** A picture comes from the address a user's
+  identity provider gives; loading it tells that address your IP and when you opened the Users
+  page. Initials are shown until "Show profile pictures" is ticked (remembered per browser).
+- **Redirects from headscale are not followed**, so a server answering for headscale cannot send
+  Head-Control's next request somewhere else.
+- Every answer of the API is `Cache-Control: no-store`.
+- `.` and `..` are refused as IDs, and the browser encodes every ID it puts into a request path.
 - `go.mod` requires Go 1.27.5, which fixes vulnerabilities in Go's `net/http`, `encoding/json`
-  and `mime` packages, so a build cannot fall back to an older toolchain. The published
-  0.3.0-alpha.2 and -alpha.3 images were already built with 1.27.5. (0.2.2 does the same for the
-  headscale 0.29 line.)
+  and `mime` packages, so a build cannot fall back to an older toolchain. The 0.3.0-alpha.2 and
+  -alpha.3 images were already built with 1.27.5.
+- The release workflow accepts only `x.y.z-suffix` as a version, and the CI workflow runs with a
+  read-only token.
+
+### Docs
+- A separate hostname for Head-Control is the safer setup than a path on headscale's domain;
+  `docs/install.md` says why and shows the two Caddy sites. The full-stack example is unchanged.
 
 ## [0.3.0-alpha.3] — 2026-12-22
 
