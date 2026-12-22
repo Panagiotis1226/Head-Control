@@ -133,7 +133,7 @@ misconfiguration fails loudly with an explanation, not silently.
 | `ADMIN_PASSWORD_MIN_LENGTH` | | `0` (off) | Refuse to start when a plaintext `ADMIN_PASSWORD` is shorter than this many characters. Cannot check `ADMIN_PASSWORD_HASH` |
 | `PUBLIC_SERVER_URL` | | `HEADSCALE_URL` | Client-facing URL used in copyable `tailscale up` commands |
 | `LISTEN_ADDR` | | `:8000` | Bind address |
-| `BASE_PATH` | | `/` | Serve under a sub-path (e.g. `/head-control`) — runtime, no rebuild. Not `/admin` on headscale's own domain: headscale 0.30 serves a page there |
+| `BASE_PATH` | | `/` | Serve under a sub-path (e.g. `/head-control`) — runtime, no rebuild. Not `/admin` on headscale's own domain: headscale 0.30 uses it for device approval |
 | `DATA_DIR` | | `/data` | SQLite (sessions, audit log, policy history) |
 | `COOKIE_SECURE` | | `true` | Set `false` only for plain-HTTP LAN use |
 | `SESSION_LIFETIME` | | `12h` | A session ends after this long without use (each use extends it) |

@@ -11,6 +11,7 @@ import { SelectorChip, SelectorPicker } from "./inputs";
 import {
   isIpOrCidr,
   referencesOf,
+  userDomainRefused,
   userSelectors,
   TAG_OWNER_AUTOGROUPS,
   validateSelector,
@@ -184,7 +185,7 @@ export function GroupsTab({ draft, ctx, summary, writable, dispatch }: TabProps)
     const s = raw.trim();
     if (!s || /\s/.test(s)) return { level: "error", text: "users cannot be empty or contain spaces" };
     if (!s.includes("@")) return { level: "error", text: 'write users as "name@" or an email address' };
-    return validateSelector(s, "src", ctx);
+    return userDomainRefused(s, "a group member") ?? validateSelector(s, "src", ctx);
   };
 
   return (
@@ -316,7 +317,7 @@ export function TagOwnersTab({ draft, ctx, summary, writable, dispatch }: TabPro
     if (!s.startsWith("group:") && !s.includes("@")) {
       return { level: "error", text: "owners are users (name@), groups (group:…), tags (tag:…), autogroup:member or autogroup:tagged" };
     }
-    return validateSelector(s, "src", ctx);
+    return userDomainRefused(s, "a tag owner") ?? validateSelector(s, "src", ctx);
   };
 
   return (

@@ -40,13 +40,10 @@ import {
   useToast,
 } from "../components/ui";
 import { absoluteTime, relativeTime, userLabel } from "../lib/format";
+import { userNameError } from "../lib/userName";
 import { UserDetail } from "./UserDetail";
 
-// Starts with a letter; letters/digits/hyphens/dots/underscores; at most one
-// optional @domain suffix. Length checked separately (≥2).
-const USERNAME_RE = /^[a-zA-Z][a-zA-Z0-9-_.]*(@[a-zA-Z0-9-.]+)?$/;
-
-const isValidUsername = (name: string) => name.length >= 2 && USERNAME_RE.test(name);
+const isValidUsername = (name: string) => userNameError(name) === null;
 
 const isOidcUser = (u: User) => u.provider === "oidc";
 
@@ -277,13 +274,9 @@ function UserRow({
 // ---- modals ----
 
 function NameValidationError({ name }: { name: string }) {
-  if (name.length === 0 || isValidUsername(name)) return null;
-  return (
-    <p className="text-xs text-red-600">
-      Must be at least 2 characters, start with a letter, and contain only letters, digits,
-      hyphens, dots or underscores (with at most one optional @domain suffix).
-    </p>
-  );
+  const problem = name.length === 0 ? null : userNameError(name);
+  if (!problem) return null;
+  return <p className="text-xs text-red-600">{problem}</p>;
 }
 
 function CreateUserModal({ onClose }: { onClose: () => void }) {

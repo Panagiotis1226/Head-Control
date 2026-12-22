@@ -1,6 +1,6 @@
 # Same-origin path split: /head-control -> Head-Control, everything else -> headscale.
-# Not /admin: headscale 0.30 serves a page of its own there (where it sends a
-# device that waits for approval).
+# Not /admin: headscale 0.30 uses it itself (with device approval on, it sends
+# a device that waits for approval there).
 # Caddy handles headscale's non-standard WebSocket upgrade automatically.
 headscale.example.com {
 	reverse_proxy /head-control* head-control:8000

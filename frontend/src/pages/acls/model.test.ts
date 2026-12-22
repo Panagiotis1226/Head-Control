@@ -10,6 +10,9 @@ import {
   sshCheckSourceIssue,
   validateTestTarget,
   validateTestSource,
+  userDomain,
+  emailDomains,
+  userDomainRefused,
   validateSshTestDst,
   validateSshTestSource,
   validateGrantApp,
@@ -538,5 +541,31 @@ describe("derpMap in the draft", () => {
     const rebased = rebaseDraft(d, newer, diffDraft(withDerp, d));
     expect(Object.keys(rebased.derpMap.regions).sort()).toEqual(["1", "2", "900", "901"]);
     expect(rebased.derpMap.omitDefaultRegions).toBe(true);
+  });
+});
+
+// user:*@domain — every user with an email at the domain. Where headscale
+// 0.30 takes it and where it refuses it was seen on a real server.
+describe("user:*@domain", () => {
+  it("is recognised, with its domain", () => {
+    expect(userDomain("user:*@Example.com")).toBe("example.com");
+    expect(userDomain(" user:*@example.com ")).toBe("example.com");
+    for (const other of ["alice@example.com", "user:alice@example.com", "*@example.com", "user:*@", "group:eng"]) {
+      expect([other, userDomain(other)]).toEqual([other, ""]);
+    }
+    expect(emailDomains([{ email: "a@B.example" }, { email: "c@b.example" }, { email: "x@a.example" }, {}, { email: "odd" }])).toEqual(["a.example", "b.example"]);
+  });
+
+  it("is taken as a source and a destination, and offered per known domain", () => {
+    expect(validateSelector("user:*@example.com", "src", ctx)).toBeNull();
+    expect(validateSelector("user:*@example.com", "dst", ctx)).toBeNull();
+    expect(validateSelector("user:*@nobody.example", "src", ctx)).toMatchObject({ level: "warn" });
+    expect(buildOptions(ctx, "src").find((o) => o.value === "user:*@example.com")).toMatchObject({ kind: "user" });
+  });
+
+  it("is held back where headscale takes single users only", () => {
+    expect(userDomainRefused("user:*@example.com", "a group member")).toMatchObject({ level: "error" });
+    expect(userDomainRefused("alice@example.com", "a group member")).toBeNull();
+    expect(validateTestSource("user:*@example.com", ctx)).toMatchObject({ level: "error" });
   });
 });

@@ -98,6 +98,12 @@ func scenario(t *testing.T, base, key string) {
 	if _, err := c.GetUser(ctx, "999999"); !hsclient.IsNotFound(err) {
 		t.Errorf("a user that does not exist: want not found, got %v", err)
 	}
+	// A name may start with a digit (new in 0.30); the "New user" form allows it.
+	if digit, err := c.CreateUser(ctx, hsclient.CreateUserRequest{Name: "7live-" + suffix}); err != nil {
+		t.Errorf("a user name that starts with a digit: %v", err)
+	} else if _, err := c.DeleteUser(ctx, digit.ID, hsclient.DeleteUserOptions{}); err != nil {
+		t.Errorf("deleting the user again: %v", err)
+	}
 
 	// --- policy ---
 	before, err := c.GetPolicy(ctx)

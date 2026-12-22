@@ -136,6 +136,34 @@ export function userSelectors(u: { name?: string; email?: string }): string[] {
   return out;
 }
 
+/**
+ * The email domain of a "user:*@domain" selector: every user with an email
+ * address at that domain (headscale 0.30). "" for any other selector.
+ */
+export function userDomain(selector: string): string {
+  return /^user:\*@([^@\s]+)$/.exec(selector.trim())?.[1].toLowerCase() ?? "";
+}
+
+/** The email domains of the known users, each once, sorted. */
+export function emailDomains(users: Array<{ email?: string }>): string[] {
+  const out = new Set<string>();
+  for (const u of users) {
+    const at = (u.email ?? "").lastIndexOf("@");
+    if (at > 0 && at < (u.email ?? "").length - 1) out.add((u.email ?? "").slice(at + 1).toLowerCase());
+  }
+  return [...out].sort();
+}
+
+/**
+ * Why headscale refuses "user:*@domain" in a place that takes single
+ * users only: group members, tag owners and the source of a test.
+ */
+export function userDomainRefused(selector: string, where: string): Issue | null {
+  return userDomain(selector)
+    ? { level: "error", text: `headscale refuses ${selector.trim()} as ${where} — list the users` }
+    : null;
+}
+
 export function buildOptions(ctx: SelectorContext, side: Side): SelectorOption[] {
   const out: SelectorOption[] = [];
   for (const u of ctx.users) {
@@ -143,6 +171,9 @@ export function buildOptions(ctx: SelectorContext, side: Side): SelectorOption[]
     sels.forEach((s, i) =>
       out.push({ value: s, kind: "user", hint: i === 0 ? (u.displayName || u.email || undefined) : "email" }),
     );
+  }
+  for (const domain of emailDomains(ctx.users)) {
+    out.push({ value: `user:*@${domain}`, kind: "user", hint: `every user with an email at ${domain}` });
   }
   for (const g of Object.keys(ctx.groups).sort()) {
     const n = ctx.groups[g].length;
@@ -192,6 +223,10 @@ export function validateSelector(selector: string, side: Side, ctx: SelectorCont
       if (!(s in ctx.tagOwners)) return { level: "warn", text: `${s} is not declared in Tag owners — headscale will reject the policy unless it is` };
       return null;
     case "user": {
+      const domain = userDomain(s);
+      if (domain) {
+        return emailDomains(ctx.users).includes(domain) ? null : { level: "warn", text: `no user has an email address at ${domain}` };
+      }
       const known = ctx.users.some((u) => userSelectors(u).includes(s));
       return known ? null : { level: "warn", text: `no user matches ${s}` };
     }
@@ -1084,6 +1119,8 @@ export function validateTestSource(raw: string, ctx: SelectorContext): Issue | n
     return { level: "error", text: `a test starts from one user, group, tag or host — headscale refuses ${s} as a test source` };
   }
   if (isRange(s, ctx.hosts)) return { level: "error", text: `a test starts from one host — ${s} is a range of addresses` };
+  const refused = userDomainRefused(s, "the source of a test");
+  if (refused) return refused;
   const issue = validateSelector(s, "src", ctx);
   if (issue && kind === "user") return { ...issue, text: `${issue.text} — headscale refuses a test whose source matches no user` };
   return issue;

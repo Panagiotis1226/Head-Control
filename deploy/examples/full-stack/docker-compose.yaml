@@ -3,7 +3,7 @@
 # CORS, automatic HTTPS. Replace example.com and the email below.
 #
 # The UI is not at /admin, as it was in this example before Head-Control 0.3:
-# headscale 0.30 serves a page of its own at /admin.
+# headscale 0.30 uses /admin itself, for the page of device approval.
 #
 # Headscale runs with policy.mode: database so ACL editing works over the API
 # with no file mounts (see ../file-mode/ for the file-mode variant).

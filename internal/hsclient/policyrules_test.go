@@ -119,6 +119,12 @@ func TestLivePolicyRules(t *testing.T) {
 		{"a capability with a scheme", grant("tag:web", "", `{"https://example.com/cap/x": [{}]}`), "{domain}/{path}"},
 		{"a capability that is no list", grant("tag:web", "", `{"example.com/cap/x": "yes"}`), "wrong type"},
 		{"a grant with neither ports nor capabilities", grant("tag:web", "", `{}`), "can not both be empty"},
+		// user:*@domain: every user with an email at the domain
+		{"a rule from user:*@domain", `{"acls": [{"action": "accept", "src": ["user:*@example.com"], "dst": ["user:*@example.com:22"]}]}`, ""},
+		{"an SSH rule from user:*@domain", `{` + head + `, "ssh": [{"action": "accept", "src": ["user:*@example.com"], "dst": ["tag:web"], "users": ["root"]}]}`, ""},
+		{"user:*@domain as a group member", `{"groups": {"group:a": ["user:*@example.com"]}, ` + head + `}`, "invalid group member"},
+		{"user:*@domain as a tag owner", `{"tagOwners": {"tag:web": ["user:*@example.com"]}, "acls": []}`, "tagOwners"},
+		{"a test from user:*@domain", test("user:*@example.com", ip+":80"), "matches no user"},
 		// tagOwners: a tag nobody owns, as TailSQL needs it
 		{"a tag without owners", `{` + head + `}`, ""},
 		// derpMap

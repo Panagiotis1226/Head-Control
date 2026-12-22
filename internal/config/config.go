@@ -340,13 +340,14 @@ func normalizeBasePath(p string) (string, error) {
 }
 
 // basePathWarning points out a BASE_PATH that headscale 0.30 uses itself.
-// Headscale serves the page it sends a device to that waits for approval at
-// /admin. Where a reverse proxy puts Head-Control at /admin on headscale's
-// own domain (what the full-stack example did before 0.3), that page is
-// hidden behind the Head-Control login.
+// With device approval on (node.device_approval), headscale serves at
+// /admin the page it sends a waiting device to. Where a reverse proxy puts
+// Head-Control at /admin on headscale's own domain (what the full-stack
+// example did before 0.3), that page is hidden behind the Head-Control
+// login.
 func basePathWarning(basePath string) string {
 	if basePath == "/admin" || strings.HasPrefix(basePath, "/admin/") {
-		return "BASE_PATH is " + basePath + ", and headscale 0.30 serves its own page at /admin (where a device that waits for approval is sent). " +
+		return "BASE_PATH is " + basePath + ", and headscale 0.30 uses /admin itself: with device approval on, it sends a device that waits for approval there. " +
 			"If Head-Control shares a domain with headscale, move it to another path such as /head-control, here and in the reverse proxy; on a domain of its own this is harmless"
 	}
 	return ""

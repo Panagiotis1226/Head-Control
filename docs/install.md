@@ -47,10 +47,10 @@ Terminate TLS in front of Head-Control. Two common shapes:
   set `BASE_PATH=/head-control` and route `/head-control*` → `head-control:8000`, everything else
   → headscale. See `deploy/examples/full-stack/` for a complete compose with Caddy.
 
-  Do not use `/admin` for this. Headscale 0.30 serves a page of its own at `/admin`: it is where a
-  device that waits for device approval (`node.device_approval`) is sent, and it tells the person
-  what happens next. With the UI at `/admin` they would get the
-  Head-Control login instead. Head-Control logs a warning at start when `BASE_PATH` is `/admin`.
+  Do not use `/admin` for this. Headscale 0.30 uses `/admin` itself: with device approval on
+  (`node.device_approval`), it is where a device that waits for approval is sent, and the page
+  tells the person what happens next. With the UI at `/admin` they would get the Head-Control
+  login instead. Head-Control logs a warning at start when `BASE_PATH` is `/admin`.
 
 Head-Control only ever talks to headscale server-side, so there is **no CORS to configure** —
 ever — regardless of which shape you pick.
@@ -89,7 +89,8 @@ another policy.
    logs a warning for each.
 3. If Head-Control shares headscale's domain under `/admin` (the full-stack example before 0.3
    did), move it: set `BASE_PATH=/head-control` and change the path in the reverse proxy to match.
-   Headscale 0.30 uses `/admin` itself. You may have to log in again at the new path.
+   Headscale 0.30 uses `/admin` itself, for the page of device approval. You may have to log in
+   again at the new path.
 4. Head-Control's own data (`/data`) carries over unchanged.
 
 ## 4. Upgrades
