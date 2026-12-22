@@ -1,11 +1,9 @@
 package server
 
 import (
-	"context"
 	"net/http"
 	"time"
 
-	"github.com/panagiotis1226/head-control/internal/dockerint"
 	"github.com/panagiotis1226/head-control/internal/hsclient"
 	"github.com/panagiotis1226/head-control/internal/store"
 )
@@ -26,15 +24,8 @@ func (s *Server) handleMeta(w http.ResponseWriter, r *http.Request) {
 		"policyFileMounted":    s.cfg.PolicyFilePath != "",
 		"extraRecords":         s.dns.Enabled(),
 		"extraRecordsWritable": s.dns.Enabled() && s.dns.Writable(),
-		"configView":           s.cfg.ConfigPath != "",
-		"docker":               s.docker != nil,
-	}
-	var dockerStatus *dockerint.Status
-	if s.docker != nil {
-		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
-		defer cancel()
-		st := s.docker.Probe(ctx)
-		dockerStatus = &st
+		// Headscale runs with node.device_approval: show who waits.
+		"deviceApproval": hsStatus.DeviceApproval,
 	}
 
 	// Set when logins arrive through what looks like an unlisted reverse proxy.
@@ -51,7 +42,7 @@ func (s *Server) handleMeta(w http.ResponseWriter, r *http.Request) {
 		"publicServerUrl": s.cfg.PublicServerURL,
 		"basePath":        s.cfg.BasePath,
 		"capabilities":    caps,
-		"docker":          dockerStatus,
+		"uiApiKeyId":      hsStatus.KeyID,
 		"uiApiKeyPrefix":  s.hs.APIKeyPrefix(),
 		// Shown next to "Log out everywhere" so the UI states the real limits.
 		"session": map[string]int64{
@@ -64,7 +55,7 @@ func (s *Server) handleMeta(w http.ResponseWriter, r *http.Request) {
 // handleOverview aggregates dashboard counts in one round trip.
 func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	nodes, err := s.hs.ListNodes(ctx, "")
+	nodes, err := s.hs.ListNodes(ctx, hsclient.NodeFilter{})
 	if err != nil {
 		writeUpstreamErr(w, err)
 		return
@@ -74,12 +65,12 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 		writeUpstreamErr(w, err)
 		return
 	}
-	preAuthKeys, err := s.hs.ListPreAuthKeys(ctx)
+	authKeys, err := s.hs.ListAuthKeys(ctx, hsclient.AuthKeyFilter{})
 	if err != nil {
 		writeUpstreamErr(w, err)
 		return
 	}
-	apiKeys, err := s.hs.ListAPIKeys(ctx)
+	apiKeys, err := s.hs.ListAPIKeys(ctx, "")
 	if err != nil {
 		writeUpstreamErr(w, err)
 		return
@@ -89,44 +80,58 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 	soon := now.Add(7 * 24 * time.Hour)
 	keySoon := now.Add(14 * 24 * time.Hour)
 
-	var online, expired, expiringSoon, pendingRoutes int
+	var online, expired, expiringSoon, pendingRoutes, pendingApproval int
 	for _, n := range nodes {
-		if n.Online {
+		if n.ConnectedToControl {
 			online++
 		}
-		if n.Expiry != nil && n.Expiry.Before(now) {
+		if n.Expired {
 			expired++
 		} else if n.Expiry != nil && n.Expiry.Before(soon) {
 			expiringSoon++
 		}
-		approved := map[string]bool{}
-		for _, route := range n.ApprovedRoutes {
-			approved[route] = true
+		if !n.Approved {
+			pendingApproval++
 		}
-		for _, route := range n.AvailableRoutes {
-			if !approved[route] {
+		enabled := map[string]bool{}
+		for _, route := range n.EnabledRoutes {
+			enabled[route] = true
+		}
+		for _, route := range n.AdvertisedRoutes {
+			if !enabled[route] {
 				pendingRoutes++
 			}
 		}
 	}
+	// Approval only means something when headscale asks for it; without
+	// device approval every node counts as approved or is simply let in.
+	if !s.health.get().DeviceApproval {
+		pendingApproval = 0
+	}
 
+	// Revoked, expired and used-up keys stay listed until headscale removes
+	// them; only keys that still work count.
 	var activeKeys, keysExpiringSoon int
-	for _, k := range preAuthKeys {
-		expired := k.Expiration != nil && k.Expiration.Before(now)
-		if !expired && (!k.Used || k.Reusable) {
-			activeKeys++
-			if k.Expiration != nil && k.Expiration.Before(keySoon) {
-				keysExpiringSoon++
-			}
+	for _, k := range authKeys {
+		if k.State != hsclient.KeyStateValid {
+			continue
+		}
+		activeKeys++
+		if k.Expiry != nil && k.Expiry.Before(keySoon) {
+			keysExpiringSoon++
 		}
 	}
-	var apiKeysExpiringSoon int
+	var validAPIKeys, apiKeysExpiringSoon int
 	uiKeyExpiring := false
-	uiPrefix := s.hs.APIKeyPrefix()
+	uiKeyID := s.health.get().KeyID
 	for _, k := range apiKeys {
-		if k.Expiration != nil && k.Expiration.After(now) && k.Expiration.Before(keySoon) {
+		if k.State != hsclient.KeyStateValid {
+			continue
+		}
+		validAPIKeys++
+		if k.Expiry != nil && k.Expiry.Before(keySoon) {
 			apiKeysExpiringSoon++
-			if uiPrefix != "" && k.Prefix == uiPrefix {
+			if uiKeyID != "" && k.ID == uiKeyID {
 				uiKeyExpiring = true
 			}
 		}
@@ -135,10 +140,13 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 	recent, _ := s.st.ListAudit(store.AuditFilter{Limit: 10})
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"nodes":                 map[string]int{"total": len(nodes), "online": online, "expired": expired, "expiringSoon": expiringSoon},
+		"nodes": map[string]int{
+			"total": len(nodes), "online": online, "expired": expired, "expiringSoon": expiringSoon,
+			"pendingApproval": pendingApproval,
+		},
 		"users":                 len(users),
-		"preAuthKeys":           map[string]int{"active": activeKeys, "expiringSoon": keysExpiringSoon},
-		"apiKeys":               map[string]any{"total": len(apiKeys), "expiringSoon": apiKeysExpiringSoon, "uiKeyExpiring": uiKeyExpiring},
+		"authKeys":              map[string]int{"active": activeKeys, "expiringSoon": keysExpiringSoon},
+		"apiKeys":               map[string]any{"total": validAPIKeys, "expiringSoon": apiKeysExpiringSoon, "uiKeyExpiring": uiKeyExpiring},
 		"pendingRouteApprovals": pendingRoutes,
 		"recentAudit":           recent,
 	})

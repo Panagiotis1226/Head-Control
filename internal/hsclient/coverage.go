@@ -1,48 +1,74 @@
 package hsclient
 
-// CoveredOperations enumerates every headscale API operation this client
-// implements, as "METHOD /api/v1/..." with swagger-style path templates.
-// The contract test asserts this list matches the pinned
-// testdata/headscale-v0.29.3.swagger.json exactly — both directions — so the
-// client can never silently drift from the spec (or claim coverage it does
-// not have).
+// CoveredOperations lists every operation of headscale's API v0 this client
+// calls, as "METHOD /path" with the path templates of the pinned document.
+// The contract test drives each client method against a recording server and
+// asserts that what was sent is exactly this list, and that each entry, its
+// query parameters and its body members exist in the document.
 func CoveredOperations() []string {
 	return []string{
-		// Users
-		"GET /api/v1/user",                           // ListUsers
-		"POST /api/v1/user",                          // CreateUser
-		"POST /api/v1/user/{oldId}/rename/{newName}", // RenameUser
-		"DELETE /api/v1/user/{id}",                   // DeleteUser
-		// PreAuthKeys
-		"POST /api/v1/preauthkey",        // CreatePreAuthKey
-		"GET /api/v1/preauthkey",         // ListPreAuthKeys
-		"POST /api/v1/preauthkey/expire", // ExpirePreAuthKey
-		"DELETE /api/v1/preauthkey",      // DeletePreAuthKey
 		// Nodes
-		"GET /api/v1/node",                            // ListNodes
-		"GET /api/v1/node/{nodeId}",                   // GetNode
-		"DELETE /api/v1/node/{nodeId}",                // DeleteNode
-		"POST /api/v1/node/{nodeId}/expire",           // ExpireNode
-		"POST /api/v1/node/{nodeId}/rename/{newName}", // RenameNode
-		"POST /api/v1/node/{nodeId}/tags",             // SetTags
-		"POST /api/v1/node/{nodeId}/approve_routes",   // SetApprovedRoutes
-		"POST /api/v1/node/register",                  // RegisterNode (legacy)
-		"POST /api/v1/node/backfillips",               // BackfillNodeIPs
-		"POST /api/v1/debug/node",                     // DebugCreateNode
-		// Auth flow (0.29)
-		"POST /api/v1/auth/register", // AuthRegister
-		"POST /api/v1/auth/approve",  // AuthApprove
-		"POST /api/v1/auth/reject",   // AuthReject
+		"GET /api/headscale/v0/nodes",                     // ListNodes
+		"GET /api/headscale/v0/nodes/{id}",                // GetNode
+		"DELETE /api/headscale/v0/nodes/{id}",             // DeleteNode
+		"PATCH /api/headscale/v0/nodes/{id}",              // UpdateNode
+		"POST /api/headscale/v0/nodes/{id}/expire",        // ExpireNode
+		"PUT /api/headscale/v0/nodes/{id}/tags",           // SetNodeTags
+		"PUT /api/headscale/v0/nodes/{id}/routes",         // SetNodeRoutes
+		"PUT /api/headscale/v0/nodes/{id}/approval",       // SetNodeApproval
+		"POST /api/headscale/v0/nodes/{id}/update-client", // UpdateNodeClient
+		"POST /api/headscale/v0/debug/nodes",              // CreateDebugNode
+		// Users
+		"GET /api/headscale/v0/users",         // ListUsers
+		"POST /api/headscale/v0/users",        // CreateUser
+		"GET /api/headscale/v0/users/{id}",    // GetUser
+		"PATCH /api/headscale/v0/users/{id}",  // UpdateUser
+		"DELETE /api/headscale/v0/users/{id}", // DeleteUser
+		// Auth keys
+		"GET /api/headscale/v0/auth-keys",         // ListAuthKeys
+		"POST /api/headscale/v0/auth-keys",        // CreateAuthKey
+		"GET /api/headscale/v0/auth-keys/{id}",    // GetAuthKey
+		"DELETE /api/headscale/v0/auth-keys/{id}", // RevokeAuthKey
 		// API keys
-		"POST /api/v1/apikey",            // CreateAPIKey
-		"GET /api/v1/apikey",             // ListAPIKeys
-		"POST /api/v1/apikey/expire",     // ExpireAPIKey
-		"DELETE /api/v1/apikey/{prefix}", // DeleteAPIKey
+		"GET /api/headscale/v0/api-keys",         // ListAPIKeys
+		"POST /api/headscale/v0/api-keys",        // CreateAPIKey
+		"GET /api/headscale/v0/api-keys/{id}",    // GetAPIKey
+		"DELETE /api/headscale/v0/api-keys/{id}", // RevokeAPIKey
+		// Auth requests
+		"GET /api/headscale/v0/auth-requests/{id}",           // GetAuthRequest
+		"POST /api/headscale/v0/auth-requests/{id}/register", // RegisterAuthRequest
+		"POST /api/headscale/v0/auth-requests/{id}/approve",  // ApproveAuthRequest
+		"POST /api/headscale/v0/auth-requests/{id}/reject",   // RejectAuthRequest
 		// Policy
-		"GET /api/v1/policy",        // GetPolicy
-		"PUT /api/v1/policy",        // SetPolicy
-		"POST /api/v1/policy/check", // CheckPolicy
-		// Health
-		"GET /api/v1/health", // Health
+		"GET /api/headscale/v0/policy",         // GetPolicy
+		"PUT /api/headscale/v0/policy",         // SetPolicy, CheckPolicy
+		"POST /api/headscale/v0/policy/reload", // ReloadPolicy
+		// Server
+		"GET /api/headscale/v0/health",  // Health
+		"GET /api/headscale/v0/me",      // Me
+		"GET /api/headscale/v0/version", // Version
+		"GET /api/headscale/v0/config",  // Config
+		"GET /api/headscale/v0/tags",    // ListTags
+	}
+}
+
+// UnusedOperations lists the operations of API v0 this client deliberately
+// does not call yet, with the reason. Together with CoveredOperations it
+// must account for every operation of the pinned document, so an operation
+// headscale adds or removes fails the contract test until someone decides.
+func UnusedOperations() map[string]string {
+	return map[string]string{
+		"GET /api/headscale/v0/oauth-clients":         "OAuth clients page: planned for 0.3.0-alpha.2",
+		"POST /api/headscale/v0/oauth-clients":        "OAuth clients page: planned for 0.3.0-alpha.2",
+		"GET /api/headscale/v0/oauth-clients/{id}":    "OAuth clients page: planned for 0.3.0-alpha.2",
+		"DELETE /api/headscale/v0/oauth-clients/{id}": "OAuth clients page: planned for 0.3.0-alpha.2",
+	}
+}
+
+// LegacyOperations lists the calls that still go to the frozen /api/v1,
+// because API v0 has no form of them. Headscale removes /api/v1 in 0.33.
+func LegacyOperations() []string {
+	return []string{
+		"POST /api/v1/node/backfillips", // BackfillNodeIPs
 	}
 }

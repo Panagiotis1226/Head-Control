@@ -45,7 +45,6 @@ func newTestEnv(t *testing.T, mutate func(*config.Config)) *testEnv {
 		CookieSecure:       false, // httptest is plain HTTP
 		SessionLifetime:    time.Hour,
 		SessionMaxLifetime: 24 * time.Hour,
-		PolicyMode:         "auto",
 		HealthInterval:     time.Hour,
 		PublicServerURL:    fake.URL(),
 	}
@@ -290,35 +289,56 @@ func TestLoginBodyIsCapped(t *testing.T) {
 	}
 }
 
+// Routes are approved and revoked against the revision the browser saw: a
+// node that changed in between is not overwritten, the answer is a 409 that
+// carries the node as it is now.
 func TestGuardedRouteMerge(t *testing.T) {
 	env := newTestEnv(t, nil)
 	env.login()
 	user := env.fake.AddUser("alice")
-	node := env.fake.AddNode(user, "router", "10.0.0.0/24", "192.168.1.0/24")
+	node := env.fake.AddNode(user, "router", "10.0.0.0/24", "192.168.1.0/24", "0.0.0.0/0", "::/0")
+	// The fake changes its node in place; this is the revision "the browser saw".
+	loaded := node.Revision
+	type nodeOut struct {
+		Node  hsclient.Node `json:"node"`
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
 
-	// Approve one route with a correct expectation.
+	// Approve one route with the current revision.
 	resp := env.do("POST", "/api/hs/nodes/"+node.ID+"/routes", map[string]any{
-		"approve":          []string{"10.0.0.0/24"},
-		"revoke":           []string{},
-		"expectedApproved": []string{},
+		"approve": []string{"10.0.0.0/24"}, "revision": loaded,
 	}, true)
-	out := decode[struct {
-		Node hsclient.Node `json:"node"`
-	}](t, resp)
-	if len(out.Node.ApprovedRoutes) != 1 || out.Node.ApprovedRoutes[0] != "10.0.0.0/24" {
-		t.Fatalf("unexpected approved: %v", out.Node.ApprovedRoutes)
+	out := decode[nodeOut](t, resp)
+	if len(out.Node.EnabledRoutes) != 1 || out.Node.EnabledRoutes[0] != "10.0.0.0/24" {
+		t.Fatalf("unexpected enabled routes: %v", out.Node.EnabledRoutes)
 	}
 
-	// Stale expectation → 409 with the fresh node.
+	// The old revision is stale now: 409 with the fresh node, nothing changed.
 	resp = env.do("POST", "/api/hs/nodes/"+node.ID+"/routes", map[string]any{
-		"approve":          []string{"192.168.1.0/24"},
-		"revoke":           []string{},
-		"expectedApproved": []string{}, // stale: 10.0.0.0/24 is now approved
+		"approve": []string{"192.168.1.0/24"}, "revision": loaded,
 	}, true)
-	if resp.StatusCode != 409 {
-		t.Fatalf("expected 409 on stale expectation, got %d", resp.StatusCode)
+	stale := decode[nodeOut](t, resp)
+	if resp.StatusCode != 409 || stale.Error.Code != "conflict" || stale.Node.Revision != out.Node.Revision ||
+		len(stale.Node.EnabledRoutes) != 1 {
+		t.Fatalf("stale revision: status %d, body %+v; want 409 conflict with the fresh node", resp.StatusCode, stale)
 	}
-	resp.Body.Close()
+
+	// With the fresh revision the merge keeps what was approved before, and
+	// one exit route brings its pair.
+	resp = env.do("POST", "/api/hs/nodes/"+node.ID+"/routes", map[string]any{
+		"approve": []string{"0.0.0.0/0"}, "revision": stale.Node.Revision,
+	}, true)
+	out = decode[nodeOut](t, resp)
+	if got := strings.Join(out.Node.EnabledRoutes, " "); got != "0.0.0.0/0 10.0.0.0/24 ::/0" {
+		t.Fatalf("after approving the exit route: %q", got)
+	}
+	resp = env.do("POST", "/api/hs/nodes/"+node.ID+"/routes", map[string]any{"revoke": []string{"::/0"}}, true)
+	out = decode[nodeOut](t, resp)
+	if got := strings.Join(out.Node.EnabledRoutes, " "); got != "10.0.0.0/24" {
+		t.Fatalf("after revoking one exit route (no revision = no guard): %q", got)
+	}
 }
 
 func TestPolicyDatabaseModeSave(t *testing.T) {
@@ -336,12 +356,39 @@ func TestPolicyDatabaseModeSave(t *testing.T) {
 		t.Fatalf("expected database-mode immediate save, got %+v", out)
 	}
 
-	// Invalid policy is rejected by the pre-save check.
-	resp = env.do("PUT", "/api/policy", map[string]string{"policy": `{"acls":[{"src":["INVALID"]}]}`}, true)
-	if resp.StatusCode != 400 {
-		t.Fatalf("expected 400 for invalid policy, got %d", resp.StatusCode)
+	// A policy headscale refuses comes back with its problems and where
+	// they are, for the editor to mark.
+	resp = env.do("PUT", "/api/policy", map[string]string{"policy": "{\n  \"acls\": [{\"src\": [\"INVALID\"], \"dst\": [\"FAILTEST:22\"]}],\n}"}, true)
+	invalid := decode[struct {
+		Error struct {
+			Code    string `json:"code"`
+			Details struct {
+				PolicyErrors []struct {
+					Message string `json:"message"`
+					Line    *int   `json:"line"`
+				} `json:"policyErrors"`
+				FailedTests []struct {
+					Src, Dst, Want, Got string
+				} `json:"failedTests"`
+			} `json:"details"`
+		} `json:"error"`
+	}](t, resp)
+	d := invalid.Error.Details
+	if resp.StatusCode != 422 || invalid.Error.Code != "policy_invalid" {
+		t.Fatalf("invalid policy: status %d, code %q; want 422 policy_invalid", resp.StatusCode, invalid.Error.Code)
 	}
+	if len(d.PolicyErrors) != 1 || d.PolicyErrors[0].Line == nil || *d.PolicyErrors[0].Line != 2 {
+		t.Fatalf("policy errors should carry the line: %+v", d.PolicyErrors)
+	}
+	if len(d.FailedTests) != 1 || d.FailedTests[0].Want != "accept" || d.FailedTests[0].Got != "deny" {
+		t.Fatalf("failed tests should come through: %+v", d.FailedTests)
+	}
+	// The check endpoint answers the same way and stores nothing.
+	resp = env.do("POST", "/api/policy/check", map[string]string{"policy": `{"acls":[{"src":["INVALID"]}]}`}, true)
 	resp.Body.Close()
+	if resp.StatusCode != 422 {
+		t.Fatalf("check of an invalid policy: got %d, want 422", resp.StatusCode)
+	}
 
 	// History recorded the save.
 	resp = env.do("GET", "/api/policy/versions", nil, false)
@@ -353,8 +400,8 @@ func TestPolicyDatabaseModeSave(t *testing.T) {
 	}
 }
 
-// A fresh database-mode headscale that never had a policy set errors on
-// GET /api/v1/policy; the UI must see an empty editable policy instead.
+// A fresh database-mode headscale that never had a policy set answers with
+// an empty policy; the UI must see it as empty and editable.
 func TestPolicyEmptyDatabaseIsEditable(t *testing.T) {
 	env := newTestEnv(t, nil)
 	env.fake.Mu.Lock()
@@ -376,7 +423,10 @@ func TestPolicyEmptyDatabaseIsEditable(t *testing.T) {
 	}
 }
 
-func TestPolicyFileModeFallback(t *testing.T) {
+// File mode: headscale says it reads a file, Head-Control writes the mounted
+// file and asks headscale to read it, and a file changed by hand shows as
+// pending until headscale has read it.
+func TestPolicyFileMode(t *testing.T) {
 	dir := t.TempDir()
 	policyPath := filepath.Join(dir, "policy.hujson")
 	os.WriteFile(policyPath, []byte(`{"acls":[]}`), 0o644)
@@ -385,32 +435,35 @@ func TestPolicyFileModeFallback(t *testing.T) {
 		c.PolicyFilePath = policyPath
 	})
 	env.fake.Mu.Lock()
-	env.fake.PolicyMode = "file"
+	env.fake.PolicyMode, env.fake.PolicyPath = "file", policyPath
 	env.fake.Policy = `{"acls":[]}`
 	env.fake.Mu.Unlock()
 	env.login()
 
-	// GET reports file mode capabilities.
+	// GET reports the mode headscale runs in, and the file capabilities.
 	resp := env.do("GET", "/api/policy", nil, false)
 	state := decode[struct {
 		Mode         string `json:"mode"`
+		Path         string `json:"path"`
 		FileMounted  bool   `json:"fileMounted"`
 		FileWritable bool   `json:"fileWritable"`
 		Writable     bool   `json:"writable"`
 	}](t, resp)
-	if !state.FileMounted || !state.FileWritable {
-		t.Fatalf("file capabilities wrong: %+v", state)
+	if state.Mode != "file" || state.Path != policyPath || !state.FileMounted || !state.FileWritable || !state.Writable {
+		t.Fatalf("file mode state wrong: %+v", state)
 	}
 
-	// Save writes the file and reports reload pending (no docker integration).
+	// Save writes the file and headscale reloads it: in force at once.
 	newPolicy := `{"acls":[{"action":"accept","src":["tag:web"],"dst":["tag:db:5432"]}]}`
 	resp = env.do("PUT", "/api/policy", map[string]string{"policy": newPolicy}, true)
 	out := decode[struct {
 		Mode          string `json:"mode"`
+		Reloaded      bool   `json:"reloaded"`
 		ReloadPending bool   `json:"reloadPending"`
+		Warning       string `json:"warning"`
 	}](t, resp)
-	if out.Mode != "file" || !out.ReloadPending {
-		t.Fatalf("expected file-mode reload-pending save, got %+v", out)
+	if out.Mode != "file" || !out.Reloaded || out.ReloadPending || out.Warning != "" {
+		t.Fatalf("expected a file-mode save that is in force, got %+v", out)
 	}
 	onDisk, _ := os.ReadFile(policyPath)
 	if string(onDisk) != newPolicy {
@@ -421,35 +474,51 @@ func TestPolicyFileModeFallback(t *testing.T) {
 		t.Fatalf("expected .bak: %v", err)
 	}
 
-	// The pending reload must survive a page refresh. In file mode headscale
-	// answers GetPolicy with the file on disk, so comparing against it (as
-	// 0.1.3 did) always looked "in sync"; mirror that here.
-	env.fake.Mu.Lock()
-	env.fake.Policy = newPolicy
-	env.fake.Mu.Unlock()
 	pending := func(path string) bool {
 		t.Helper()
 		return decode[struct {
 			ReloadPending bool `json:"reloadPending"`
 		}](t, env.do("GET", path, nil, false)).ReloadPending
 	}
-	if !pending("/api/policy") || !pending("/api/policy/model") {
-		t.Fatal("reload must stay pending until headscale was reloaded")
+	if pending("/api/policy") || pending("/api/policy/model") {
+		t.Fatal("nothing is pending after a save headscale reloaded")
 	}
 
-	// Confirming the manual reload needs CSRF and clears the state.
-	resp = env.do("POST", "/api/policy/reload-confirmed", nil, false)
+	// The file is changed by hand: pending in both editors until reloaded.
+	byHand := `{"acls":[{"action":"accept","src":["tag:a"],"dst":["tag:b:22"]}]}`
+	os.WriteFile(policyPath, []byte(byHand), 0o644)
+	if !pending("/api/policy") || !pending("/api/policy/model") {
+		t.Fatal("a file headscale has not read must show as pending")
+	}
+
+	// Reloading needs CSRF, makes headscale read the file and clears it.
+	resp = env.do("POST", "/api/policy/reload", nil, false)
 	resp.Body.Close()
 	if resp.StatusCode != 403 {
-		t.Fatalf("reload-confirmed without CSRF: got %d, want 403", resp.StatusCode)
+		t.Fatalf("reload without CSRF: got %d, want 403", resp.StatusCode)
 	}
-	resp = env.do("POST", "/api/policy/reload-confirmed", nil, true)
-	resp.Body.Close()
-	if resp.StatusCode != 200 {
-		t.Fatalf("reload-confirmed: got %d", resp.StatusCode)
+	resp = env.do("POST", "/api/policy/reload", nil, true)
+	reloaded := decode[struct {
+		Policy        string `json:"policy"`
+		ReloadPending bool   `json:"reloadPending"`
+	}](t, resp)
+	if resp.StatusCode != 200 || reloaded.Policy != byHand || reloaded.ReloadPending {
+		t.Fatalf("reload: status %d, %+v", resp.StatusCode, reloaded)
 	}
-	if pending("/api/policy") || pending("/api/policy/model") {
-		t.Fatal("reload still pending after it was confirmed")
+
+	// A file headscale refuses: the reload says why, the old policy stays.
+	os.WriteFile(policyPath, []byte("{\n  \"acls\": [\n"), 0o644)
+	resp = env.do("POST", "/api/policy/reload", nil, true)
+	refused := decode[struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}](t, resp)
+	if resp.StatusCode != 422 || refused.Error.Code != "policy_invalid" {
+		t.Fatalf("reload of a broken file: status %d, code %q", resp.StatusCode, refused.Error.Code)
+	}
+	if !pending("/api/policy") {
+		t.Fatal("a refused file stays pending")
 	}
 }
 
@@ -501,63 +570,93 @@ func TestLogoutEverywhere(t *testing.T) {
 	}
 }
 
+// Revoking the API key Head-Control itself uses would cut the UI off. The
+// key is recognised by the ID headscale reports for it, not by its prefix.
 func TestSelfLockoutGuard(t *testing.T) {
 	env := newTestEnv(t, nil)
 	env.login()
+	own := env.fake.OwnKey().ID
+	type keyList struct {
+		APIKeys    []hsclient.APIKey `json:"apiKeys"`
+		UIAPIKeyID string            `json:"uiApiKeyId"`
+	}
+	type errOut struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
 
-	// The fake accepts any expire for known prefixes; seed the UI's own key.
+	list := decode[keyList](t, env.do("GET", "/api/hs/apikeys", nil, false))
+	if list.UIAPIKeyID != own || len(list.APIKeys) != 1 || list.APIKeys[0].State != "valid" {
+		t.Fatalf("the list must name the key in use: %+v", list)
+	}
+
+	resp := env.do("DELETE", "/api/hs/apikeys/"+own, nil, true)
+	guard := decode[errOut](t, resp)
+	if resp.StatusCode != 409 || guard.Error.Code != "self_lockout" {
+		t.Fatalf("expected the self-lockout guard, got %d %+v", resp.StatusCode, guard)
+	}
 	env.fake.Mu.Lock()
-	now := time.Now().UTC()
-	env.fake.APIKeys = append(env.fake.APIKeys, &hsclient.APIKey{ID: "77", Prefix: "uipfx", CreatedAt: &now})
+	revoked := env.fake.OwnKey().Revoked != nil
 	env.fake.Mu.Unlock()
+	if revoked {
+		t.Fatal("the UI's own key was revoked despite the guard")
+	}
 
-	resp := env.do("POST", "/api/hs/apikeys/expire", map[string]any{"prefix": "uipfx"}, true)
-	if resp.StatusCode != 409 {
-		t.Fatalf("expected 409 self-lockout guard, got %d", resp.StatusCode)
+	// Another key is revoked without ceremony, and stays listed as revoked.
+	created := decode[struct {
+		APIKey hsclient.APIKey `json:"apiKey"`
+	}](t, env.do("POST", "/api/hs/apikeys", map[string]any{}, true))
+	if created.APIKey.Key == "" || created.APIKey.Expiry == nil {
+		t.Fatalf("a new key must come with its secret and an expiry: %+v", created.APIKey)
 	}
+	resp = env.do("DELETE", "/api/hs/apikeys/"+created.APIKey.ID, nil, true)
 	resp.Body.Close()
-
-	// Addressing the same key by id must not skip the guard.
-	resp = env.do("POST", "/api/hs/apikeys/expire", map[string]any{"id": "77"}, true)
-	if resp.StatusCode != 409 {
-		t.Fatalf("expire by id: expected 409 self-lockout guard, got %d", resp.StatusCode)
-	}
-	resp.Body.Close()
-	env.fake.Mu.Lock()
-	expired := env.fake.APIKeys[len(env.fake.APIKeys)-1].Expiration != nil
-	env.fake.APIKeys = append(env.fake.APIKeys, &hsclient.APIKey{ID: "78", Prefix: "other", CreatedAt: &now})
-	env.fake.Mu.Unlock()
-	if expired {
-		t.Fatal("the UI's own key was expired despite the guard")
-	}
-	// Another key by id is expired without ceremony.
-	resp = env.do("POST", "/api/hs/apikeys/expire", map[string]any{"id": "78"}, true)
 	if resp.StatusCode != 200 {
-		t.Fatalf("expire another key by id: got %d", resp.StatusCode)
+		t.Fatalf("revoking another key: got %d", resp.StatusCode)
 	}
-	resp.Body.Close()
+	list = decode[keyList](t, env.do("GET", "/api/hs/apikeys", nil, false))
+	if len(list.APIKeys) != 2 || list.APIKeys[1].State != "revoked" || list.APIKeys[1].Key != "" {
+		t.Fatalf("a revoked key stays listed, without a secret: %+v", list.APIKeys)
+	}
 
-	resp = env.do("POST", "/api/hs/apikeys/expire", map[string]any{"prefix": "uipfx", "confirmSelfLockout": true}, true)
+	// With the confirmation the own key goes, and headscale then refuses it.
+	resp = env.do("DELETE", "/api/hs/apikeys/"+own+"?confirmSelfLockout=true", nil, true)
 	if resp.StatusCode != 200 {
 		body, _ := io.ReadAll(resp.Body)
 		t.Fatalf("expected 200 with confirmation, got %d: %s", resp.StatusCode, body)
 	}
 	resp.Body.Close()
+	resp = env.do("GET", "/api/hs/users", nil, false)
+	locked := decode[errOut](t, resp)
+	if resp.StatusCode != 502 || locked.Error.Code != "headscale_unauthenticated" {
+		t.Fatalf("after revoking its own key: status %d, code %q; headscale's 401 must not look like an expired UI session", resp.StatusCode, locked.Error.Code)
+	}
 }
 
-func TestPreAuthKeyCreateReturnsSecretOnceAndAuditsWithoutIt(t *testing.T) {
+func TestAuthKeyCreateReturnsSecretOnceAndAuditsWithoutIt(t *testing.T) {
 	env := newTestEnv(t, nil)
 	env.login()
 	user := env.fake.AddUser("alice")
+	type keyList struct {
+		AuthKeys []hsclient.AuthKey `json:"authKeys"`
+	}
 
-	resp := env.do("POST", "/api/hs/preauthkeys", map[string]any{
-		"user": user.ID, "reusable": true, "label": "build farm",
+	resp := env.do("POST", "/api/hs/authkeys", map[string]any{
+		"userId": user.ID, "reusable": true, "description": "build farm",
 	}, true)
 	out := decode[struct {
-		PreAuthKey hsclient.PreAuthKey `json:"preAuthKey"`
+		AuthKey hsclient.AuthKey `json:"authKey"`
 	}](t, resp)
-	if out.PreAuthKey.Key == "" {
+	if out.AuthKey.Key == "" {
 		t.Fatal("create must return the full secret")
+	}
+	// Headscale requires an expiry; without one sent, a short default is used.
+	if out.AuthKey.Expiry == nil || time.Until(*out.AuthKey.Expiry) > 2*time.Hour {
+		t.Fatalf("expected a default expiry of about an hour, got %v", out.AuthKey.Expiry)
+	}
+	if out.AuthKey.Description != "build farm" || out.AuthKey.Owner.User == nil || out.AuthKey.Owner.User.Name != "alice" {
+		t.Fatalf("unexpected key: %+v", out.AuthKey)
 	}
 
 	// The audit trail must never contain the secret.
@@ -570,9 +669,51 @@ func TestPreAuthKeyCreateReturnsSecretOnceAndAuditsWithoutIt(t *testing.T) {
 	}
 	for _, e := range audit.Entries {
 		blob, _ := json.Marshal(e)
-		if bytes.Contains(blob, []byte(out.PreAuthKey.Key)) {
+		if bytes.Contains(blob, []byte(out.AuthKey.Key)) {
 			t.Fatalf("audit entry leaks the key secret: %s", blob)
 		}
+	}
+
+	// The list never carries the secret.
+	listed := decode[keyList](t, env.do("GET", "/api/hs/authkeys", nil, false))
+	if len(listed.AuthKeys) != 1 || listed.AuthKeys[0].Key != "" || listed.AuthKeys[0].State != "valid" {
+		t.Fatalf("listed keys: %+v", listed.AuthKeys)
+	}
+
+	// Revoking keeps the record, marked revoked.
+	resp = env.do("DELETE", "/api/hs/authkeys/"+out.AuthKey.ID, nil, true)
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("revoke: got %d", resp.StatusCode)
+	}
+	listed = decode[keyList](t, env.do("GET", "/api/hs/authkeys", nil, false))
+	if len(listed.AuthKeys) != 1 || listed.AuthKeys[0].State != "revoked" {
+		t.Fatalf("after revoking: %+v", listed.AuthKeys)
+	}
+
+	// A key is for a user or for tags, never both and never neither; a tag
+	// must be one the policy knows.
+	for name, body := range map[string]map[string]any{
+		"both":    {"userId": user.ID, "tags": []string{"tag:ci"}},
+		"neither": {"reusable": true},
+	} {
+		resp = env.do("POST", "/api/hs/authkeys", body, true)
+		resp.Body.Close()
+		if resp.StatusCode != 400 {
+			t.Errorf("%s: got %d, want 400", name, resp.StatusCode)
+		}
+	}
+	resp = env.do("POST", "/api/hs/authkeys", map[string]any{"tags": []string{"tag:ci"}}, true)
+	refused := decode[struct {
+		Error struct {
+			Code    string `json:"code"`
+			Details struct {
+				Tags []string `json:"tags"`
+			} `json:"details"`
+		} `json:"error"`
+	}](t, resp)
+	if resp.StatusCode != 422 || refused.Error.Code != "tags_not_permitted" || len(refused.Error.Details.Tags) != 1 {
+		t.Fatalf("a tag the policy does not define: status %d, %+v", resp.StatusCode, refused)
 	}
 }
 
@@ -605,28 +746,59 @@ func TestBasePathServing(t *testing.T) {
 func TestRegistrationHandoffs(t *testing.T) {
 	env := newTestEnv(t, nil)
 	env.login()
-	env.fake.AddUser("alice")
-	env.fake.Mu.Lock()
-	env.fake.PendingAuth["hskey-reg-xyz123"] = true
-	env.fake.Mu.Unlock()
+	alice := env.fake.AddUser("alice")
+	const authID = "hskey-authreq-0123456789abcdef01234567"
+	env.fake.AddAuthRequest(authID, "Laptop", "10.1.0.0/24")
 
-	// A full registration URL is accepted and the auth ID extracted.
-	resp := env.do("POST", "/api/hs/register", map[string]any{
-		"user": "alice", "authId": "https://hs.example.com/register/hskey-reg-xyz123",
+	// Looking the code up says what waits, before anything is decided. A
+	// full registration URL is accepted and the auth ID extracted.
+	looked := decode[struct {
+		Request hsclient.AuthRequest `json:"request"`
+	}](t, env.do("POST", "/api/hs/auth/lookup", map[string]any{"authId": "https://hs.example.com/register/" + authID}, true))
+	if looked.Request.Kind != "registration" || looked.Request.Hostname != "Laptop" {
+		t.Fatalf("lookup: %+v", looked.Request)
+	}
+
+	// A registration is not approved; it is registered to a user.
+	resp := env.do("POST", "/api/hs/auth/approve", map[string]any{"authId": authID}, true)
+	resp.Body.Close()
+	if resp.StatusCode != 409 {
+		t.Fatalf("approving a registration: got %d, want 409", resp.StatusCode)
+	}
+
+	resp = env.do("POST", "/api/hs/register", map[string]any{
+		"userId": alice.ID, "authId": "https://hs.example.com/register/" + authID,
 	}, true)
 	if resp.StatusCode != 200 {
 		body, _ := io.ReadAll(resp.Body)
 		t.Fatalf("register failed: %d %s", resp.StatusCode, body)
 	}
-	resp.Body.Close()
+	reg := decode[struct {
+		Node hsclient.Node `json:"node"`
+	}](t, resp)
+	if reg.Node.Hostname != "Laptop" || reg.Node.Owner.User == nil || reg.Node.Owner.User.ID != alice.ID {
+		t.Fatalf("registered node: %+v", reg.Node)
+	}
 
-	// The handoff history recorded it.
+	// The handoff history recorded both, with the user's name and without
+	// the full auth ID.
 	resp = env.do("GET", "/api/handoffs", nil, false)
 	out := decode[struct {
 		Handoffs []store.Handoff `json:"handoffs"`
 	}](t, resp)
-	if len(out.Handoffs) != 1 || out.Handoffs[0].AuthID != "hskey-reg-xyz…" || out.Handoffs[0].Status != "ok" {
+	if len(out.Handoffs) != 2 {
 		t.Fatalf("unexpected handoffs: %+v", out.Handoffs)
+	}
+	last := out.Handoffs[0]
+	if last.AuthID != shortAuthID(authID) || strings.Contains(last.AuthID, "abcdef") || last.Status != "ok" || last.UserName != "alice" {
+		t.Fatalf("unexpected handoff: %+v", last)
+	}
+
+	// An answered request is gone.
+	resp = env.do("POST", "/api/hs/auth/lookup", map[string]any{"authId": authID}, true)
+	resp.Body.Close()
+	if resp.StatusCode != 404 {
+		t.Fatalf("lookup of an answered request: got %d, want 404", resp.StatusCode)
 	}
 }
 
@@ -868,13 +1040,13 @@ func TestPolicyModelErrors(t *testing.T) {
 		t.Fatalf("unexpected validation error: %+v", e)
 	}
 
-	// Headscale's own check rejects → 400 invalid_argument, nothing written.
+	// Headscale's own check rejects → 422 policy_invalid, nothing written.
 	resp = env.do("PUT", "/api/policy/model", map[string]any{
 		"baseHash": m.Hash,
 		"rules":    []map[string]any{{"action": "accept", "src": []string{"INVALID"}, "dst": []string{"*:*"}, "enabled": true}},
 	}, true)
-	if resp.StatusCode != 400 {
-		t.Fatalf("expected 400 from headscale check, got %d", resp.StatusCode)
+	if resp.StatusCode != 422 {
+		t.Fatalf("expected 422 from headscale check, got %d", resp.StatusCode)
 	}
 	resp.Body.Close()
 	if env.fakePolicy() != `{"acls":[]}` {
@@ -918,7 +1090,7 @@ func TestPolicyModelMixedCaseKeys(t *testing.T) {
 
 	// The fake behaves like headscale: duplicate keys are rejected.
 	resp := env.do("PUT", "/api/policy", map[string]string{"policy": `{"acls": [], "ACLs": []}`}, true)
-	if resp.StatusCode != 400 {
+	if resp.StatusCode != 422 {
 		t.Fatalf("fake should reject duplicate keys, got %d", resp.StatusCode)
 	}
 	resp.Body.Close()
@@ -1035,10 +1207,12 @@ func TestPolicyModelAllSections(t *testing.T) {
 
 // The DNS page reads headscale's config.yaml; this pins the parsing of the
 // keys it displays (guards YAML library upgrades).
+// The DNS settings come from headscale's own GET /config; nothing has to be
+// mounted to see them.
 func TestDNSConfigView(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "config.yaml")
-	cfgYAML := `
+	env := newTestEnv(t, nil)
+	env.fake.Mu.Lock()
+	env.fake.Config = `
 server_url: https://hs.example.com
 dns:
   magic_dns: true
@@ -1058,10 +1232,7 @@ dns:
       value: 100.64.0.3
   extra_records_path: /etc/headscale/extra.json
 `
-	if err := os.WriteFile(path, []byte(cfgYAML), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	env := newTestEnv(t, func(c *config.Config) { c.ConfigPath = path })
+	env.fake.Mu.Unlock()
 	env.login()
 	out := decode[struct {
 		ConfigError string `json:"configError"`

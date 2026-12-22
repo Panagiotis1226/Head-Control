@@ -57,7 +57,7 @@ func (s *Server) handleSetPolicy(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
-		s.audit(store.AuditEntry{Action: "policy.set", Outcome: "error", Error: err.Error(), CLI: "headscale policy set -f policy.hujson"})
+		s.audit(store.AuditEntry{Action: "policy.set", Outcome: "error", Error: err.Error(), CLI: "headscale policy set policy.hujson"})
 		writeUpstreamErr(w, err)
 		return
 	}
@@ -65,20 +65,23 @@ func (s *Server) handleSetPolicy(w http.ResponseWriter, r *http.Request) {
 	if res.Warning != "" {
 		summary += " (warning: " + res.Warning + ")"
 	}
-	s.audit(store.AuditEntry{Action: "policy.set", Summary: summary, CLI: "headscale policy set -f policy.hujson"})
+	s.audit(store.AuditEntry{Action: "policy.set", Summary: summary, CLI: "headscale policy set policy.hujson"})
 	writeJSON(w, http.StatusOK, res)
 }
 
-// handleConfirmPolicyReload clears the "reload pending" state after the
-// admin reloaded headscale by hand (file mode without the Docker integration).
-func (s *Server) handleConfirmPolicyReload(w http.ResponseWriter, r *http.Request) {
-	if err := s.policy.ConfirmReload(); err != nil {
-		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
+// handleReloadPolicy asks headscale to read its policy again and answers
+// with the state that follows. In file mode this is how a file changed by
+// hand takes effect with an answer: a file headscale refuses comes back as
+// policy_invalid with its problems, and the last valid policy stays in force.
+func (s *Server) handleReloadPolicy(w http.ResponseWriter, r *http.Request) {
+	state, err := s.policy.Reload(r.Context())
+	if err != nil {
+		s.audit(store.AuditEntry{Action: "policy.reload", Outcome: "error", Error: err.Error(), CLI: "headscale policy reload"})
+		writeUpstreamErr(w, err)
 		return
 	}
-	s.audit(store.AuditEntry{Action: "policy.reload_confirmed", Summary: "manual headscale reload confirmed",
-		CLI: "docker kill -s HUP headscale"})
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	s.audit(store.AuditEntry{Action: "policy.reload", Summary: "mode " + state.Mode, CLI: "headscale policy reload"})
+	writeJSON(w, http.StatusOK, state)
 }
 
 func (s *Server) handleListPolicyVersions(w http.ResponseWriter, r *http.Request) {
@@ -137,7 +140,7 @@ func (s *Server) handleSavePolicyModel(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
-		s.audit(store.AuditEntry{Action: "policy.model_set", Outcome: "error", Error: err.Error(), CLI: "headscale policy set -f policy.hujson"})
+		s.audit(store.AuditEntry{Action: "policy.model_set", Outcome: "error", Error: err.Error(), CLI: "headscale policy set policy.hujson"})
 		writeModelErr(w, err)
 		return
 	}
@@ -150,7 +153,7 @@ func (s *Server) handleSavePolicyModel(w http.ResponseWriter, r *http.Request) {
 	if res.Warning != "" {
 		summary += " (warning: " + res.Warning + ")"
 	}
-	s.audit(store.AuditEntry{Action: "policy.model_set", Summary: summary, CLI: "headscale policy set -f policy.hujson"})
+	s.audit(store.AuditEntry{Action: "policy.model_set", Summary: summary, CLI: "headscale policy set policy.hujson"})
 	writeJSON(w, http.StatusOK, res)
 }
 

@@ -3,7 +3,6 @@ package server
 import (
 	"errors"
 	"net/http"
-	"os"
 
 	"go.yaml.in/yaml/v4"
 
@@ -11,8 +10,8 @@ import (
 	"github.com/panagiotis1226/head-control/internal/store"
 )
 
-// dnsConfigView is the read-only display of headscale's dns config block,
-// available only when the operator mounts config.yaml (HEADSCALE_CONFIG_PATH).
+// dnsConfigView is the read-only display of the dns block of headscale's
+// configuration, as GET /config reports the configuration it runs with.
 type dnsConfigView struct {
 	MagicDNS         *bool  `yaml:"magic_dns" json:"magicDns,omitempty"`
 	BaseDomain       string `yaml:"base_domain" json:"baseDomain,omitempty"`
@@ -30,7 +29,6 @@ func (s *Server) handleGetDNS(w http.ResponseWriter, r *http.Request) {
 	out := map[string]any{
 		"recordsEnabled":  s.dns.Enabled(),
 		"recordsWritable": s.dns.Enabled() && s.dns.Writable(),
-		"configMounted":   s.cfg.ConfigPath != "",
 	}
 
 	if s.dns.Enabled() {
@@ -43,19 +41,18 @@ func (s *Server) handleGetDNS(w http.ResponseWriter, r *http.Request) {
 		out["recordsHash"] = state.Hash
 	}
 
-	if s.cfg.ConfigPath != "" {
-		buf, err := os.ReadFile(s.cfg.ConfigPath)
-		if err != nil {
-			out["configError"] = "could not read mounted config: " + err.Error()
+	// The DNS settings come from headscale itself, so nothing has to be
+	// mounted to see them. A failure here must not hide the records editor.
+	text, err := s.hs.Config(r.Context(), false)
+	if err != nil {
+		_, body := upstreamError(err)
+		out["configError"] = "could not read headscale's configuration: " + body.Message
+	} else {
+		var cfg headscaleConfig
+		if err := yaml.Unmarshal([]byte(text), &cfg); err != nil {
+			out["configError"] = "could not parse headscale's configuration: " + err.Error()
 		} else {
-			var cfg struct {
-				DNS dnsConfigView `yaml:"dns"`
-			}
-			if err := yaml.Unmarshal(buf, &cfg); err != nil {
-				out["configError"] = "could not parse mounted config: " + err.Error()
-			} else {
-				out["config"] = cfg.DNS
-			}
+			out["config"] = cfg.DNS
 		}
 	}
 	writeJSON(w, http.StatusOK, out)

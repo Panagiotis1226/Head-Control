@@ -5,13 +5,13 @@ import (
 	"net/http"
 	"regexp"
 
+	"github.com/panagiotis1226/head-control/internal/hsclient"
 	"github.com/panagiotis1226/head-control/internal/store"
 )
 
-// authIDRe extracts an auth/registration key from a raw ID or a pasted
-// registration URL. Real headscale v0.29.3 registration auth IDs use the
-// prefix "hskey-authreq-" (verified against a live server); older/other
-// variants are matched permissively. IDs may contain hyphens, like API keys.
+// authIDRe extracts an auth ID from a raw ID or a pasted registration URL.
+// Headscale's auth IDs start with "hskey-authreq-"; other variants are
+// matched permissively.
 var authIDRe = regexp.MustCompile(`hskey-[A-Za-z]+-[0-9A-Za-z-]+`)
 
 func extractAuthID(input string) string {
@@ -21,52 +21,73 @@ func extractAuthID(input string) string {
 	return input
 }
 
-func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
+// handleAuthLookup says what a machine waits for under an auth ID: a
+// registration or an SSH check, and from which machine. The ID is a secret,
+// so it travels in the body, and a lookup leaves no trace in the history.
+func (s *Server) handleAuthLookup(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		User   string `json:"user"` // user NAME (auth/register addresses by name)
 		AuthID string `json:"authId"`
-		Legacy bool   `json:"legacy,omitempty"` // troubleshooting fallback via deprecated endpoint
 	}
 	if !decodeBody(w, r, &req) {
 		return
 	}
 	authID := extractAuthID(req.AuthID)
-	if req.User == "" || authID == "" {
-		writeErr(w, http.StatusBadRequest, "bad_request", "user and authId are required")
+	if authID == "" {
+		writeErr(w, http.StatusBadRequest, "bad_request", "authId is required")
 		return
 	}
-
-	var (
-		node any
-		err  error
-		cli  string
-	)
-	if req.Legacy {
-		node, err = s.hs.RegisterNode(r.Context(), req.User, authID)
-		cli = fmt.Sprintf("headscale nodes register --user %s --key %s (deprecated)", shq(req.User), shortAuthID(authID))
-	} else {
-		node, err = s.hs.AuthRegister(r.Context(), req.User, authID)
-		cli = fmt.Sprintf("headscale auth register --user %s --auth-id %s", shq(req.User), shortAuthID(authID))
+	ar, err := s.hs.GetAuthRequest(r.Context(), authID)
+	if err != nil {
+		writeUpstreamErr(w, err)
+		return
 	}
+	writeJSON(w, http.StatusOK, map[string]any{"request": ar})
+}
+
+func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		UserID string `json:"userId"`
+		AuthID string `json:"authId"`
+	}
+	if !decodeBody(w, r, &req) {
+		return
+	}
+	authID := extractAuthID(req.AuthID)
+	if req.UserID == "" || authID == "" {
+		writeErr(w, http.StatusBadRequest, "bad_request", "userId and authId are required")
+		return
+	}
+	// The history names the user; the ID alone says little later on.
+	userName := req.UserID
+	if u, err := s.hs.GetUser(r.Context(), req.UserID); err == nil {
+		userName = u.Name
+	}
+
+	node, err := s.hs.RegisterAuthRequest(r.Context(), authID, req.UserID)
+	cli := fmt.Sprintf("headscale auth register %s %s", shortAuthID(authID), shq(userName))
 
 	status, detail := "ok", ""
 	if err != nil {
 		status, detail = "failed", err.Error()
 	}
-	s.st.AppendHandoff(store.Handoff{AuthID: shortAuthID(authID), Kind: "register", UserName: req.User, Status: status, Detail: detail})
+	s.st.AppendHandoff(store.Handoff{AuthID: shortAuthID(authID), Kind: "register", UserName: userName, Status: status, Detail: detail})
 	if err != nil {
-		s.audit(store.AuditEntry{Action: "auth.register", TargetName: req.User, Summary: "authId " + shortAuthID(authID), Outcome: "error", Error: err.Error(), CLI: cli})
+		s.audit(store.AuditEntry{Action: "auth.register", TargetName: userName, Summary: "authId " + shortAuthID(authID), Outcome: "error", Error: err.Error(), CLI: cli})
 		writeUpstreamErr(w, err)
 		return
 	}
-	s.audit(store.AuditEntry{Action: "auth.register", TargetName: req.User, Summary: "authId " + shortAuthID(authID), CLI: cli})
+	s.audit(store.AuditEntry{Action: "auth.register", TargetType: "node", TargetID: node.ID, TargetName: userName,
+		Summary: fmt.Sprintf("authId %s, node %s", shortAuthID(authID), node.Name), CLI: cli})
 	writeJSON(w, http.StatusOK, map[string]any{"node": node})
 }
 
+// handleAuthApprove lets an SSH check pass. A registration cannot be
+// approved: it needs a user (handleRegister).
 func (s *Server) handleAuthApprove(w http.ResponseWriter, r *http.Request) {
 	s.handleAuthDecision(w, r, "approve")
 }
 
+// handleAuthReject refuses a registration or an SSH check.
 func (s *Server) handleAuthReject(w http.ResponseWriter, r *http.Request) {
 	s.handleAuthDecision(w, r, "reject")
 }
@@ -85,11 +106,11 @@ func (s *Server) handleAuthDecision(w http.ResponseWriter, r *http.Request, kind
 	}
 	var err error
 	if kind == "approve" {
-		err = s.hs.AuthApprove(r.Context(), authID)
+		err = s.hs.ApproveAuthRequest(r.Context(), authID)
 	} else {
-		err = s.hs.AuthReject(r.Context(), authID)
+		err = s.hs.RejectAuthRequest(r.Context(), authID)
 	}
-	cli := fmt.Sprintf("headscale auth %s --auth-id %s", kind, shortAuthID(authID))
+	cli := fmt.Sprintf("headscale auth %s %s", kind, shortAuthID(authID))
 
 	status, detail := "ok", ""
 	if err != nil {
@@ -98,6 +119,11 @@ func (s *Server) handleAuthDecision(w http.ResponseWriter, r *http.Request, kind
 	s.st.AppendHandoff(store.Handoff{AuthID: shortAuthID(authID), Kind: kind, Status: status, Detail: detail})
 	if err != nil {
 		s.audit(store.AuditEntry{Action: "auth." + kind, Summary: "authId " + shortAuthID(authID), Outcome: "error", Error: err.Error(), CLI: cli})
+		if hsclient.IsCode(err, hsclient.CodeAuthRequestKind) && kind == "approve" {
+			writeErr(w, http.StatusConflict, hsclient.CodeAuthRequestKind,
+				"this is a registration, not an SSH check — register it to a user instead of approving it")
+			return
+		}
 		writeUpstreamErr(w, err)
 		return
 	}

@@ -49,6 +49,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27"
+          check-latest: true
       - name: Build image (no push)
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -69,7 +73,6 @@ jobs:
           server_url: http://headscale:8080
           listen_addr: 0.0.0.0:8080
           metrics_listen_addr: 127.0.0.1:9090
-          private_key_path: /var/lib/headscale/private.key
           noise:
             private_key_path: /var/lib/headscale/noise_private.key
           prefixes:
@@ -104,7 +107,7 @@ jobs:
           # file with the server's own validator before starting it.
           docker run --rm -v /tmp/hs:/etc/headscale headscale/headscale:v0.30.0-beta.1 \
             check all /etc/headscale/config.yaml
-          docker run -d --name headscale --network hcnet \
+          docker run -d --name headscale --network hcnet -p 127.0.0.1:8080:8080 \
             -v /tmp/hs:/etc/headscale headscale/headscale:v0.30.0-beta.1 serve
           for i in $(seq 1 30); do
             docker exec headscale headscale users list >/dev/null 2>&1 && break
@@ -112,6 +115,12 @@ jobs:
           done
           APIKEY=$(docker exec headscale headscale api keys create -e 1d -o json \
             | python3 -c 'import json,sys;print(json.load(sys.stdin)["key"])')
+
+          # The client's scenario, the same one the unit tests run against the
+          # fake, against this real server: every call Head-Control makes,
+          # with the answers and errors it relies on.
+          HEADSCALE_LIVE_URL=http://127.0.0.1:8080 HEADSCALE_LIVE_API_KEY="$APIKEY" \
+            go test -count=1 -run '^TestLive$' -v ./internal/hsclient
 
           # A fresh named volume at /data is deliberate: it regression-tests
           # that the image seeds /data with nonroot ownership (a root-owned

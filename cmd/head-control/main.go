@@ -1,4 +1,4 @@
-// Command head-control is a self-hosted admin UI for headscale v0.29.x.
+// Command head-control is a self-hosted admin UI for headscale 0.30.
 // It serves an embedded web frontend and a same-origin JSON API that proxies
 // the headscale REST API — the headscale API key never reaches the browser.
 //

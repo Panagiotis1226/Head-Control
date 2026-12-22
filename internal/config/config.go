@@ -1,7 +1,6 @@
 // Package config reads Head-Control's configuration from environment
 // variables and derives the capability set that drives progressive feature
-// disclosure in the UI (policy file editing, DNS records, docker reload
-// integration, config display).
+// disclosure in the UI (policy file editing, DNS records).
 package config
 
 import (
@@ -16,10 +15,12 @@ import (
 	"unicode/utf8"
 )
 
-// Supported headscale range for the runtime compatibility banner.
+// Supported headscale range for the runtime compatibility banner. This
+// branch speaks headscale's API v0, which 0.30 introduced; headscale 0.29
+// needs Head-Control 0.2.x.
 const (
-	MinHeadscaleMinor = 29
-	MaxHeadscaleMinor = 29
+	MinHeadscaleMinor = 30
+	MaxHeadscaleMinor = 30
 )
 
 // Config is the process configuration.
@@ -43,14 +44,10 @@ type Config struct {
 	// is believed when working out a client's address. Empty = never.
 	TrustedProxies []netip.Prefix
 
-	PolicyMode       string // "auto" | "database" | "file"
+	// PolicyFilePath is headscale's policy file as mounted into this
+	// process, for headscale servers that run with policy.mode: file.
 	PolicyFilePath   string
 	ExtraRecordsPath string
-	ConfigPath       string // headscale config.yaml, read-only display
-
-	DockerSock           string
-	DockerContainerLabel string
-	DockerContainerName  string
 
 	CAFile         string
 	HealthInterval time.Duration
@@ -70,22 +67,17 @@ type Config struct {
 // FromEnv loads and validates configuration.
 func FromEnv() (*Config, error) {
 	c := &Config{
-		HeadscaleURL:         strings.TrimSpace(os.Getenv("HEADSCALE_URL")),
-		AdminPassword:        os.Getenv("ADMIN_PASSWORD"),
-		AdminPasswordHash:    os.Getenv("ADMIN_PASSWORD_HASH"),
-		ListenAddr:           envDefault("LISTEN_ADDR", ":8000"),
-		DataDir:              envDefault("DATA_DIR", "/data"),
-		PolicyMode:           envDefault("POLICY_MODE", "auto"),
-		PolicyFilePath:       os.Getenv("POLICY_FILE_PATH"),
-		ExtraRecordsPath:     os.Getenv("EXTRA_RECORDS_PATH"),
-		ConfigPath:           os.Getenv("HEADSCALE_CONFIG_PATH"),
-		DockerSock:           os.Getenv("DOCKER_SOCK"),
-		DockerContainerLabel: envDefault("DOCKER_CONTAINER_LABEL", "me.headcontrol.target=headscale"),
-		DockerContainerName:  os.Getenv("DOCKER_CONTAINER_NAME"),
-		CAFile:               os.Getenv("HEADSCALE_CA_FILE"),
-		LogLevel:             envDefault("LOG_LEVEL", "info"),
-		LogFormat:            envDefault("LOG_FORMAT", "text"),
-		PublicServerURL:      os.Getenv("PUBLIC_SERVER_URL"),
+		HeadscaleURL:      strings.TrimSpace(os.Getenv("HEADSCALE_URL")),
+		AdminPassword:     os.Getenv("ADMIN_PASSWORD"),
+		AdminPasswordHash: os.Getenv("ADMIN_PASSWORD_HASH"),
+		ListenAddr:        envDefault("LISTEN_ADDR", ":8000"),
+		DataDir:           envDefault("DATA_DIR", "/data"),
+		PolicyFilePath:    os.Getenv("POLICY_FILE_PATH"),
+		ExtraRecordsPath:  os.Getenv("EXTRA_RECORDS_PATH"),
+		CAFile:            os.Getenv("HEADSCALE_CA_FILE"),
+		LogLevel:          envDefault("LOG_LEVEL", "info"),
+		LogFormat:         envDefault("LOG_FORMAT", "text"),
+		PublicServerURL:   os.Getenv("PUBLIC_SERVER_URL"),
 	}
 
 	var err error
@@ -102,7 +94,7 @@ func FromEnv() (*Config, error) {
 		return nil, fmt.Errorf("HEADSCALE_URL is required (e.g. https://headscale.example.com)")
 	}
 	if c.APIKey == "" {
-		return nil, fmt.Errorf("HEADSCALE_API_KEY (or HEADSCALE_API_KEY_FILE) is required — create one with `headscale apikeys create`")
+		return nil, fmt.Errorf("HEADSCALE_API_KEY (or HEADSCALE_API_KEY_FILE) is required — create one with `headscale api keys create`")
 	}
 	if c.AdminPassword == "" && c.AdminPasswordHash == "" {
 		return nil, fmt.Errorf("ADMIN_PASSWORD or ADMIN_PASSWORD_HASH is required (generate a hash with the hash-password subcommand)")
@@ -128,13 +120,18 @@ func FromEnv() (*Config, error) {
 		c.Warnings = append(c.Warnings, w)
 	}
 
-	switch c.PolicyMode {
-	case "auto", "database", "file":
-	default:
-		return nil, fmt.Errorf("POLICY_MODE must be auto, database, or file (got %q)", c.PolicyMode)
-	}
-	if c.PolicyMode == "file" && c.PolicyFilePath == "" {
-		return nil, fmt.Errorf("POLICY_MODE=file requires POLICY_FILE_PATH (mount headscale's policy file into this container)")
+	// Settings that headscale 0.30 made unnecessary. They are accepted so an
+	// upgraded deployment still starts, and reported so they get removed.
+	for _, old := range []struct{ name, why string }{
+		{"POLICY_MODE", "headscale 0.30 reports its policy mode"},
+		{"HEADSCALE_CONFIG_PATH", "the configuration is read through headscale's API"},
+		{"DOCKER_SOCK", "the policy is reloaded through headscale's API; the Docker socket is no longer used and can be unmounted"},
+		{"DOCKER_CONTAINER_LABEL", "the Docker integration was removed"},
+		{"DOCKER_CONTAINER_NAME", "the Docker integration was removed"},
+	} {
+		if os.Getenv(old.name) != "" {
+			c.Warnings = append(c.Warnings, old.name+" is set but no longer used: "+old.why)
+		}
 	}
 
 	if c.BasePath, err = normalizeBasePath(os.Getenv("BASE_PATH")); err != nil {
@@ -164,9 +161,6 @@ func FromEnv() (*Config, error) {
 	}
 	return c, nil
 }
-
-// DockerEnabled reports whether the reload integration is configured.
-func (c *Config) DockerEnabled() bool { return c.DockerSock != "" }
 
 func envDefault(key, def string) string {
 	if v := os.Getenv(key); v != "" {

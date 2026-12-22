@@ -7,43 +7,45 @@ import (
 	"time"
 )
 
-// CreateAPIKey mints a new API key; the returned string is the only time the
-// full secret is available. POST /api/v1/apikey
-func (c *Client) CreateAPIKey(ctx context.Context, expiration time.Time) (string, error) {
-	body := struct {
-		Expiration string `json:"expiration"`
-	}{expiration.UTC().Format(time.RFC3339)}
-	var out struct {
-		APIKey string `json:"apiKey"`
+// ListAPIKeys returns the API keys, expired and revoked ones too until the
+// server removes them. No listed key holds its secret. userID, if set, keeps
+// the keys owned by that user. GET /api-keys
+func (c *Client) ListAPIKeys(ctx context.Context, userID string) ([]APIKey, error) {
+	q := url.Values{}
+	if userID != "" {
+		q.Set("user", userID)
 	}
-	if err := c.do(ctx, http.MethodPost, "/apikey", nil, body, &out); err != nil {
-		return "", err
-	}
-	return out.APIKey, nil
+	return list[APIKey](ctx, c, "/api-keys", "apiKeys", q)
 }
 
-// ListAPIKeys returns key metadata (never secrets). GET /api/v1/apikey
-func (c *Client) ListAPIKeys(ctx context.Context) ([]APIKey, error) {
-	var out struct {
-		APIKeys []APIKey `json:"apiKeys"`
-	}
-	if err := c.do(ctx, http.MethodGet, "/apikey", nil, nil, &out); err != nil {
+// GetAPIKey returns one API key, without its secret. GET /api-keys/{id}
+func (c *Client) GetAPIKey(ctx context.Context, id string) (*APIKey, error) {
+	var out APIKey
+	if _, err := c.send(ctx, call{method: http.MethodGet, path: "/api-keys/" + url.PathEscape(id)}, &out); err != nil {
 		return nil, err
 	}
-	return out.APIKeys, nil
+	return &out, nil
 }
 
-// ExpireAPIKey expires a key immediately, identified by prefix or numeric ID
-// (either works; prefix wins if both set). POST /api/v1/apikey/expire
-func (c *Client) ExpireAPIKey(ctx context.Context, prefix, id string) error {
+// CreateAPIKey makes an API key; headscale requires an expiry. The answer
+// is the only place the secret (Key) ever appears. userID, if set, makes the
+// key that user's. POST /api-keys
+func (c *Client) CreateAPIKey(ctx context.Context, expiry time.Time, userID string) (*APIKey, error) {
 	body := struct {
-		Prefix string `json:"prefix,omitempty"`
-		ID     string `json:"id,omitempty"`
-	}{prefix, id}
-	return c.do(ctx, http.MethodPost, "/apikey/expire", nil, body, nil)
+		Expiry string `json:"expiry"`
+		UserID string `json:"userId,omitempty"`
+	}{expiry.UTC().Format(time.RFC3339), userID}
+	var out APIKey
+	if _, err := c.send(ctx, call{method: http.MethodPost, path: "/api-keys", body: body}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
 }
 
-// DeleteAPIKey deletes a key by prefix. DELETE /api/v1/apikey/{prefix}
-func (c *Client) DeleteAPIKey(ctx context.Context, prefix string) error {
-	return c.do(ctx, http.MethodDelete, "/apikey/"+url.PathEscape(prefix), nil, nil, nil)
+// RevokeAPIKey makes headscale refuse an API key from its next request on.
+// The record stays, revoked, until the server removes it, and repeating the
+// call changes nothing. A key can revoke itself. DELETE /api-keys/{id}
+func (c *Client) RevokeAPIKey(ctx context.Context, id string) error {
+	_, err := c.send(ctx, call{method: http.MethodDelete, path: "/api-keys/" + url.PathEscape(id)}, nil)
+	return err
 }

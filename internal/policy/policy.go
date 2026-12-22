@@ -1,26 +1,23 @@
-// Package policy orchestrates ACL reads and writes across headscale's two
-// policy modes.
+// Package policy orchestrates policy reads and writes across headscale's
+// two policy modes. Headscale 0.30 says which mode it runs in.
 //
-//   - database mode: PUT /api/v1/policy applies and pushes immediately.
-//   - file mode: Head-Control writes the mounted policy file atomically
-//     (tmp + fsync + rename, keeping a .bak), then reloads headscale via the
-//     optional docker integration (SIGHUP) or reports "reload pending" for a
-//     manual `docker kill -s HUP headscale`.
+//   - database mode: PUT /policy checks, stores and pushes at once.
+//   - file mode: headscale reads the policy from a file and refuses writes
+//     through its API. Head-Control checks the policy with a dry run, writes
+//     the mounted file atomically (tmp + fsync + rename, keeping a .bak) and
+//     asks headscale to read it again (POST /policy/reload), which answers
+//     with the policy that is then in force.
 //
-// Mode is resolved without ever probing with writes: explicit config wins;
-// otherwise it is learned lazily from the first save attempt and remembered.
-// Every save (and every externally-observed change) is snapshotted into the
-// store for history/diff/rollback.
+// Every save (and every change made elsewhere that Head-Control sees) is
+// snapshotted into the store for history, diff and rollback.
 package policy
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"time"
 
@@ -28,203 +25,108 @@ import (
 	"github.com/panagiotis1226/head-control/internal/store"
 )
 
-// Mode of policy management, as currently known.
-type Mode string
-
+// Policy modes, as headscale reports them.
 const (
-	ModeUnknown  Mode = "unknown" // auto, not yet learned
-	ModeDatabase Mode = "database"
-	ModeFile     Mode = "file"
+	ModeDatabase = hsclient.PolicyModeDatabase
+	ModeFile     = hsclient.PolicyModeFile
 )
-
-const kvDetectedMode = "policy.detected_mode"
-
-// kvPendingReload holds the hash of a policy file Head-Control wrote that
-// headscale has not been told to reload. Headscale's API cannot say which
-// policy it has loaded in file mode (GetPolicy returns the file on disk), so
-// this is tracked here: set after a write without a delivered reload signal,
-// cleared when the signal is delivered or the admin confirms a manual reload.
-const kvPendingReload = "policy.pending_reload_hash"
-
-// Reloader triggers a headscale policy reload (implemented by dockerint).
-type Reloader interface {
-	SignalHUP(ctx context.Context) error
-}
 
 // Manager coordinates policy state.
 type Manager struct {
 	hs       *hsclient.Client
 	st       *store.Store
 	log      *slog.Logger
-	filePath string   // "" = no mount
-	reloader Reloader // nil = no docker integration
+	filePath string // headscale's policy file as mounted here; "" = no mount
 
-	mu   sync.Mutex
-	mode Mode // resolved or learned
-
-	modelMu sync.Mutex // serializes read-compare-save cycles (ACLs Beta, SaveIfUnchanged)
+	saveMu sync.Mutex // serializes read-compare-save cycles of both editors
 }
 
-// New builds a Manager. configuredMode is POLICY_MODE ("auto"/"database"/"file").
-func New(hs *hsclient.Client, st *store.Store, log *slog.Logger, configuredMode, filePath string, reloader Reloader) *Manager {
-	m := &Manager{hs: hs, st: st, log: log, filePath: filePath, reloader: reloader}
-	switch configuredMode {
-	case "database":
-		m.mode = ModeDatabase
-	case "file":
-		m.mode = ModeFile
-	default:
-		m.mode = ModeUnknown
-		if saved, _ := st.GetKV(kvDetectedMode); saved == string(ModeDatabase) || saved == string(ModeFile) {
-			m.mode = Mode(saved)
-		}
-		// A policy file mount strongly implies file mode.
-		if m.mode == ModeUnknown && filePath != "" {
-			m.mode = ModeFile
-		}
-	}
-	return m
+// New builds a Manager. filePath is POLICY_FILE_PATH.
+func New(hs *hsclient.Client, st *store.Store, log *slog.Logger, filePath string) *Manager {
+	return &Manager{hs: hs, st: st, log: log, filePath: filePath}
 }
 
 // State is the policy page's server-side state.
 type State struct {
-	Policy        string     `json:"policy"`
-	Hash          string     `json:"hash"` // of Policy; echo back as baseHash when saving
-	UpdatedAt     *time.Time `json:"updatedAt,omitempty"`
-	Mode          string     `json:"mode"`     // unknown|database|file
-	Writable      bool       `json:"writable"` // can Save succeed at all
-	FileMounted   bool       `json:"fileMounted"`
-	FileWritable  bool       `json:"fileWritable"`
-	ReloadPending bool       `json:"reloadPending"`
-	DockerReload  bool       `json:"dockerReload"` // integration configured
+	// Policy is the policy in force. In file mode that is the last valid
+	// file headscale read, which may be older than the file on disk.
+	Policy    string     `json:"policy"`
+	Hash      string     `json:"hash"` // of Policy; echo back as baseHash when saving
+	UpdatedAt *time.Time `json:"updatedAt,omitempty"`
+	Mode      string     `json:"mode"` // database|file
+	// Path is where headscale reads the policy file from, in file mode.
+	Path     string `json:"path,omitempty"`
+	Writable bool   `json:"writable"` // can a save succeed at all
+	// FileMounted and FileWritable describe POLICY_FILE_PATH in this process.
+	FileMounted  bool `json:"fileMounted"`
+	FileWritable bool `json:"fileWritable"`
+	// ReloadPending is set in file mode when the mounted file differs from
+	// the policy in force: headscale has not read it, or refused it.
+	ReloadPending bool `json:"reloadPending"`
+
+	// etag guards the write that follows a read; it stays in this process.
+	etag string
 }
 
-// Get returns the current policy plus mode/capability state, snapshotting
-// externally-made changes into history as a side effect.
+// Get returns the policy in force plus mode and capability state,
+// snapshotting changes made elsewhere into history as a side effect.
 func (m *Manager) Get(ctx context.Context) (*State, error) {
 	p, err := m.hs.GetPolicy(ctx)
 	if err != nil {
-		// A fresh database-mode headscale that has never had a policy set
-		// answers GET /api/v1/policy with an error (verified against a live
-		// v0.29.3). Treat that as an empty policy so the editor opens
-		// instead of the whole page erroring.
-		if isNoPolicyYet(err) {
-			p = &hsclient.Policy{Policy: ""}
-		} else {
-			return nil, err
-		}
+		return nil, err
 	}
-	m.snapshotIfChanged(p.Policy, "external-snapshot", "")
+	return m.state(p, true), nil
+}
 
-	m.mu.Lock()
-	mode := m.mode
-	m.mu.Unlock()
-
+func (m *Manager) state(p *hsclient.Policy, snapshot bool) *State {
+	if snapshot {
+		m.snapshotIfChanged(p.Policy, p.Mode, "external-snapshot", "")
+	}
 	st := &State{
 		Policy:       p.Policy,
 		Hash:         store.HashContent(p.Policy),
-		UpdatedAt:    p.UpdatedAt,
-		Mode:         string(mode),
+		UpdatedAt:    p.Updated,
+		Mode:         p.Mode,
+		Path:         p.Path,
 		FileMounted:  m.filePath != "",
 		FileWritable: m.fileWritable(),
-		DockerReload: m.reloader != nil,
+		etag:         p.ETag,
 	}
-	// updatedAt is only ever set in database mode; learn from it.
-	if p.UpdatedAt != nil && mode == ModeUnknown {
-		m.setMode(ModeDatabase)
-		st.Mode = string(ModeDatabase)
+	if p.Mode == ModeFile {
+		st.Writable = st.FileWritable
+		if onDisk, err := os.ReadFile(m.filePath); m.filePath != "" && err == nil {
+			st.ReloadPending = string(onDisk) != p.Policy
+		}
+	} else {
+		st.Writable = true
 	}
-	st.ReloadPending = m.reloadPending()
-	st.Writable = m.writable()
-	return st, nil
+	return st
 }
 
-// Check dry-run-validates a policy document against live server state.
+// Check runs every check headscale makes of a policy, against its users and
+// nodes, and stores nothing. A policy headscale refuses is an
+// *hsclient.Error with the code policy_invalid; hsclient.PolicyInvalid reads
+// its problems and failed tests.
 func (m *Manager) Check(ctx context.Context, policy string) error {
 	return m.hs.CheckPolicy(ctx, policy)
 }
 
 // SaveResult reports what a save did.
 type SaveResult struct {
-	Mode          string     `json:"mode"`
-	UpdatedAt     *time.Time `json:"updatedAt,omitempty"`
-	ReloadPending bool       `json:"reloadPending"`
-	Reloaded      bool       `json:"reloaded"`
-	VersionID     int64      `json:"versionId"`
-	Warning       string     `json:"warning,omitempty"`
+	Mode      string     `json:"mode"`
+	UpdatedAt *time.Time `json:"updatedAt,omitempty"`
+	// Reloaded says the policy is in force. ReloadPending says the file was
+	// written but headscale does not serve it yet; Warning then says why.
+	Reloaded      bool   `json:"reloaded"`
+	ReloadPending bool   `json:"reloadPending"`
+	VersionID     int64  `json:"versionId"`
+	Warning       string `json:"warning,omitempty"`
 }
 
-// Save validates then applies a policy document via whichever mode is active.
-// In auto mode the first save learns the real mode from the server's answer.
+// Save applies a policy through whichever mode headscale runs in, whatever
+// the policy in force is.
 func (m *Manager) Save(ctx context.Context, policyDoc, comment string) (*SaveResult, error) {
-	if err := m.hs.CheckPolicy(ctx, policyDoc); err != nil {
-		return nil, fmt.Errorf("policy validation failed: %w", err)
-	}
-
-	m.mu.Lock()
-	mode := m.mode
-	m.mu.Unlock()
-
-	if mode != ModeFile {
-		// Database mode, or unknown (try the API first — a plain PUT is the
-		// designed path and its failure is the documented file-mode signal).
-		p, err := m.hs.SetPolicy(ctx, policyDoc)
-		if err == nil {
-			m.setMode(ModeDatabase)
-			m.setPendingReload("") // database mode applies immediately
-			id, _ := m.st.SavePolicyVersion(store.PolicyVersion{
-				Source: "ui", Mode: string(ModeDatabase), Content: policyDoc, Comment: comment,
-			})
-			return &SaveResult{Mode: string(ModeDatabase), UpdatedAt: p.UpdatedAt, Reloaded: true, VersionID: id}, nil
-		}
-		if !hsclient.IsPolicyUpdateDisabled(err) {
-			return nil, err
-		}
-		m.setMode(ModeFile)
-		mode = ModeFile
-	}
-
-	// File mode.
-	if m.filePath == "" {
-		return nil, &NotWritableError{Reason: "headscale runs with policy.mode: file and no policy file is mounted. Mount the policy file into this container (POLICY_FILE_PATH) or switch headscale to policy.mode: database."}
-	}
-	if err := m.writeFileAtomic(policyDoc); err != nil {
-		return nil, err
-	}
-	id, _ := m.st.SavePolicyVersion(store.PolicyVersion{
-		Source: "ui", Mode: string(ModeFile), Content: policyDoc, Comment: comment,
-	})
-	res := &SaveResult{Mode: string(ModeFile), VersionID: id}
-
-	// From here on headscale serves the old policy until it reloads the file.
-	m.setPendingReload(store.HashContent(policyDoc))
-	if m.reloader == nil {
-		res.ReloadPending = true
-		return res, nil
-	}
-	if err := m.reloader.SignalHUP(ctx); err != nil {
-		res.ReloadPending = true
-		res.Warning = "policy file written, but the reload signal failed: " + err.Error() +
-			". Reload manually: docker kill -s HUP <headscale-container>"
-		return res, nil
-	}
-	// The signal was delivered. Whether headscale finished reloading cannot
-	// be checked through its API; the policy passed headscale's own
-	// validation above, so a delivered signal is treated as applied.
-	m.setPendingReload("")
-	res.Reloaded = true
-	return res, nil
-}
-
-// ConfirmReload records that the admin reloaded headscale by hand.
-func (m *Manager) ConfirmReload() error {
-	return m.st.SetKV(kvPendingReload, "")
-}
-
-func (m *Manager) setPendingReload(hash string) {
-	if err := m.st.SetKV(kvPendingReload, hash); err != nil {
-		m.log.Warn("could not record the pending policy reload", "err", err)
-	}
+	return m.SaveIfUnchanged(ctx, policyDoc, comment, "")
 }
 
 // ConflictError reports that the policy is no longer the one the editor
@@ -237,38 +139,116 @@ func (e *ConflictError) Error() string {
 
 // SaveIfUnchanged is Save for editors that loaded the whole document: when
 // baseHash is set, the save is refused with a ConflictError unless the
-// policy headscale serves still has that hash. An empty baseHash overwrites.
+// policy in force still has that hash. An empty baseHash overwrites.
 func (m *Manager) SaveIfUnchanged(ctx context.Context, policyDoc, comment, baseHash string) (*SaveResult, error) {
-	m.modelMu.Lock()
-	defer m.modelMu.Unlock()
-	if baseHash != "" {
-		st, err := m.Get(ctx)
+	m.saveMu.Lock()
+	defer m.saveMu.Unlock()
+	return m.save(ctx, policyDoc, comment, baseHash)
+}
+
+// save does the work of SaveIfUnchanged; the caller holds saveMu.
+func (m *Manager) save(ctx context.Context, policyDoc, comment, baseHash string) (*SaveResult, error) {
+	cur, err := m.Get(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if baseHash != "" && cur.Hash != baseHash {
+		return nil, &ConflictError{Current: cur}
+	}
+
+	if cur.Mode != ModeFile {
+		// Headscale checks, stores and pushes in one call. With a base hash
+		// the write carries the ETag of the policy just compared, so a
+		// change between that read and this write is refused by headscale
+		// itself instead of being overwritten.
+		ifMatch := ""
+		if baseHash != "" {
+			ifMatch = cur.etag
+		}
+		p, err := m.hs.SetPolicy(ctx, policyDoc, ifMatch)
+		if hsclient.IsConflict(err) {
+			fresh, gerr := m.Get(ctx)
+			if gerr != nil {
+				return nil, gerr
+			}
+			return nil, &ConflictError{Current: fresh}
+		}
 		if err != nil {
 			return nil, err
 		}
-		if st.Hash != baseHash {
-			return nil, &ConflictError{Current: st}
-		}
+		id, _ := m.st.SavePolicyVersion(store.PolicyVersion{
+			Source: "ui", Mode: ModeDatabase, Content: policyDoc, Comment: comment,
+		})
+		return &SaveResult{Mode: ModeDatabase, UpdatedAt: p.Updated, Reloaded: true, VersionID: id}, nil
 	}
-	return m.Save(ctx, policyDoc, comment)
+
+	// File mode. Nothing is written unless headscale accepts the policy.
+	if m.filePath == "" {
+		return nil, &NotWritableError{Reason: "headscale reads its policy from a file (policy.mode: file, " + cur.Path +
+			") and that file is not mounted here. Mount it into this container and set POLICY_FILE_PATH, or switch headscale to policy.mode: database."}
+	}
+	if err := m.hs.CheckPolicy(ctx, policyDoc); err != nil {
+		return nil, err
+	}
+	if err := m.writeFileAtomic(policyDoc); err != nil {
+		return nil, err
+	}
+	id, _ := m.st.SavePolicyVersion(store.PolicyVersion{
+		Source: "ui", Mode: ModeFile, Content: policyDoc, Comment: comment,
+	})
+	res := &SaveResult{Mode: ModeFile, VersionID: id}
+
+	// Headscale watches the file, but asking for the reload gives an answer
+	// now: the policy in force, or why the file was refused.
+	p, err := m.hs.ReloadPolicy(ctx)
+	switch {
+	case err != nil:
+		res.ReloadPending = true
+		res.Warning = "the policy file was written, but headscale did not reload it: " + reloadFailure(err)
+	case p.Policy != policyDoc:
+		res.ReloadPending = true
+		res.Warning = "the policy file was written, but headscale still serves another policy. It reads " + p.Path +
+			"; check that POLICY_FILE_PATH is that same file (mount the directory, not the single file, so a replaced file is seen)."
+	default:
+		res.Reloaded = true
+	}
+	return res, nil
+}
+
+// Reload asks headscale to read its policy again and returns the state that
+// follows. In file mode this is how a file changed by hand takes effect
+// with an answer; a file headscale refuses is an *hsclient.Error with the
+// code policy_invalid.
+func (m *Manager) Reload(ctx context.Context) (*State, error) {
+	m.saveMu.Lock()
+	defer m.saveMu.Unlock()
+	p, err := m.hs.ReloadPolicy(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return m.state(p, true), nil
+}
+
+// reloadFailure is the reason of a failed reload, with the first problem
+// headscale found when it refused the file.
+func reloadFailure(err error) string {
+	if d, ok := hsclient.PolicyInvalid(err); ok && len(d.PolicyErrors) > 0 {
+		first := d.PolicyErrors[0]
+		if first.Line != nil {
+			return fmt.Sprintf("line %d: %s", *first.Line, first.Message)
+		}
+		return first.Message
+	}
+	if he, ok := hsclient.AsError(err); ok && he.Message() != "" {
+		return he.Message()
+	}
+	return err.Error()
 }
 
 // NotWritableError marks saves that cannot proceed in the current setup.
 type NotWritableError struct{ Reason string }
 
 func (e *NotWritableError) Error() string { return e.Reason }
-
-// isNoPolicyYet detects headscale's "no policy stored yet" GetPolicy failure.
-// There is no dedicated code; match the known message shapes ("acl policy
-// not found", gorm's "record not found", "empty policy").
-func isNoPolicyYet(err error) bool {
-	var he *hsclient.Error
-	if !errors.As(err, &he) {
-		return false
-	}
-	msg := strings.ToLower(he.Message)
-	return strings.Contains(msg, "not found") || strings.Contains(msg, "empty policy")
-}
 
 // writeFileAtomic writes the policy file via tmp + fsync + rename, keeping
 // the previous content in a .bak beside it. Temp files are created in the
@@ -316,31 +296,6 @@ func (m *Manager) Version(id int64) (*store.PolicyVersion, error) {
 	return m.st.GetPolicyVersion(id)
 }
 
-func (m *Manager) setMode(mode Mode) {
-	m.mu.Lock()
-	changed := m.mode != mode
-	m.mode = mode
-	m.mu.Unlock()
-	if changed {
-		m.st.SetKV(kvDetectedMode, string(mode))
-		m.log.Info("policy mode resolved", "mode", mode)
-	}
-}
-
-func (m *Manager) writable() bool {
-	m.mu.Lock()
-	mode := m.mode
-	m.mu.Unlock()
-	switch mode {
-	case ModeDatabase:
-		return true
-	case ModeFile:
-		return m.fileWritable()
-	default:
-		return true // optimistic until learned; the first save resolves it
-	}
-}
-
 func (m *Manager) fileWritable() bool {
 	if m.filePath == "" {
 		return false
@@ -353,22 +308,9 @@ func (m *Manager) fileWritable() bool {
 	return true
 }
 
-// reloadPending reports whether Head-Control wrote the policy file and
-// headscale has not been told to reload it since.
-func (m *Manager) reloadPending() bool {
-	m.mu.Lock()
-	mode := m.mode
-	m.mu.Unlock()
-	if mode == ModeDatabase || m.filePath == "" {
-		return false
-	}
-	pending, err := m.st.GetKV(kvPendingReload)
-	return err == nil && pending != ""
-}
-
 // snapshotIfChanged appends a history row when content differs from the
 // newest stored snapshot (captures CLI/API/file edits made outside the UI).
-func (m *Manager) snapshotIfChanged(content, source, comment string) {
+func (m *Manager) snapshotIfChanged(content, mode, source, comment string) {
 	latest, err := m.st.LatestPolicyHash()
 	if err != nil {
 		return
@@ -376,10 +318,7 @@ func (m *Manager) snapshotIfChanged(content, source, comment string) {
 	if latest == store.HashContent(content) {
 		return
 	}
-	m.mu.Lock()
-	mode := m.mode
-	m.mu.Unlock()
 	m.st.SavePolicyVersion(store.PolicyVersion{
-		Source: source, Mode: string(mode), Content: content, Comment: comment,
+		Source: source, Mode: mode, Content: content, Comment: comment,
 	})
 }

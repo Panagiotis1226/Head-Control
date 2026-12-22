@@ -1,10 +1,10 @@
-// Package hsclient is a typed client for the headscale v0.29.x REST API
-// (the grpc-gateway JSON API under /api/v1).
+// Package hsclient is a typed client for headscale 0.30's own API,
+// /api/headscale/v0.
 //
-// The client covers every operation in the pinned
-// testdata/headscale-v0.29.3.swagger.json contract; a contract test asserts
-// that coverage. All uint64 IDs are treated as opaque strings, timestamps are
-// RFC3339, and errors are decoded from gRPC rpcStatus JSON bodies into *Error.
+// What the client relies on is pinned in testdata/headscale-v0.30.0-*.yaml,
+// headscale's OpenAPI document; a contract test checks every call against
+// it. IDs are opaque strings, timestamps are RFC 3339, lists are paged,
+// errors are application/problem+json and decoded into *Error.
 package hsclient
 
 import (
@@ -18,9 +18,26 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"regexp"
+	"strconv"
 	"strings"
 	"time"
+)
+
+const (
+	// apiV0 is headscale's own API, the one this client speaks.
+	apiV0 = "/api/headscale/v0"
+	// apiV1 is the frozen API of headscale 0.29 and earlier, removed in
+	// 0.33. Only the calls v0 has no form of still go there.
+	apiV1 = "/api/v1"
+
+	// pageSize is the largest page headscale serves. One request then covers
+	// any tailnet up to 1000 rows, which matters under its rate limit.
+	pageSize = 1000
+	// maxPages bounds a list walk against a server that never ends it.
+	maxPages = 200
+	// maxRetryWait is the longest the client waits before the one retry of
+	// a rate-limited request. A longer Retry-After is returned as the error.
+	maxRetryWait = 5 * time.Second
 )
 
 // Client talks to one headscale server with one API key.
@@ -28,6 +45,9 @@ type Client struct {
 	base   *url.URL
 	apiKey string
 	hc     *http.Client
+	// sleep waits between a rate-limited request and its retry; tests
+	// replace it.
+	sleep func(context.Context, time.Duration) error
 }
 
 // Option customizes a Client.
@@ -75,6 +95,7 @@ func New(baseURL, apiKey string, opts ...Option) (*Client, error) {
 		base:   u,
 		apiKey: apiKey,
 		hc:     &http.Client{Timeout: 30 * time.Second},
+		sleep:  sleepContext,
 	}
 	for _, opt := range opts {
 		if err := opt(c); err != nil {
@@ -84,13 +105,24 @@ func New(baseURL, apiKey string, opts ...Option) (*Client, error) {
 	return c, nil
 }
 
+func sleepContext(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
 // BaseURL returns the configured headscale base URL.
 func (c *Client) BaseURL() string { return c.base.String() }
 
 // APIKeyPrefix returns the prefix segment of the configured API key
 // (hskey-api-{prefix}-{secret}; the secret itself may contain hyphens),
-// or "" if the key has another format. Used to mark "the key this UI uses"
-// in API-key listings without ever exposing the secret.
+// or "" if the key has another format. Me is the authoritative answer to
+// "which key is this"; the prefix only labels it before the first call.
 func (c *Client) APIKeyPrefix() string {
 	parts := strings.SplitN(c.apiKey, "-", 4)
 	if len(parts) == 4 && parts[0] == "hskey" && parts[1] == "api" {
@@ -103,96 +135,167 @@ func (c *Client) APIKeyPrefix() string {
 	return ""
 }
 
-// do performs one API call. path is relative to /api/v1 (leading slash
-// required). body (if non-nil) is JSON-encoded; out (if non-nil) receives the
-// decoded response.
-func (c *Client) do(ctx context.Context, method, path string, query url.Values, body, out any) error {
-	// path arrives already escaped (callers use url.PathEscape per segment).
-	// Set both forms so URL.String() sends it as is instead of escaping the
-	// "%" signs a second time.
+// call is one request to headscale.
+type call struct {
+	method string
+	// path is relative to the API root and starts with a slash. Callers
+	// escape each segment with url.PathEscape.
+	path  string
+	query url.Values
+	// body, if non-nil, is sent as JSON.
+	body any
+	// ifMatch, if set, is sent as If-Match verbatim (an ETag, quotes
+	// included).
+	ifMatch string
+	// legacy sends the call to /api/v1 instead of v0.
+	legacy bool
+	// noAuth leaves the API key out, for the calls that need none.
+	noAuth bool
+	// accept overrides the Accept header (default application/json).
+	accept string
+}
+
+// reply is what a successful call answered besides its body.
+type reply struct {
+	status int
+	etag   string
+	body   []byte
+}
+
+// send performs one call, with one retry when headscale's rate limit refuses
+// it and names a short wait. out, if non-nil, receives the decoded JSON body.
+func (c *Client) send(ctx context.Context, cl call, out any) (*reply, error) {
+	var payload []byte
+	if cl.body != nil {
+		var err error
+		if payload, err = json.Marshal(cl.body); err != nil {
+			return nil, fmt.Errorf("encoding request: %w", err)
+		}
+	}
+	rp, err := c.once(ctx, cl, payload)
+	if he, ok := AsError(err); ok && he.HTTPStatus == http.StatusTooManyRequests &&
+		he.RetryAfter > 0 && he.RetryAfter <= maxRetryWait {
+		// A refused request was not carried out, so repeating it is safe
+		// whatever its method.
+		if werr := c.sleep(ctx, he.RetryAfter); werr != nil {
+			return nil, err
+		}
+		rp, err = c.once(ctx, cl, payload)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if out != nil {
+		if err := json.Unmarshal(rp.body, out); err != nil {
+			return nil, fmt.Errorf("decoding headscale response: %w", err)
+		}
+	}
+	return rp, nil
+}
+
+func (c *Client) once(ctx context.Context, cl call, payload []byte) (*reply, error) {
+	root := apiV0
+	if cl.legacy {
+		root = apiV1
+	}
+	// The path arrives escaped. Set both forms so URL.String() sends it as
+	// is instead of escaping the "%" signs a second time.
 	u := *c.base
-	escaped := strings.TrimRight(u.EscapedPath(), "/") + "/api/v1" + path
+	escaped := strings.TrimRight(u.EscapedPath(), "/") + root + cl.path
 	unescaped, err := url.PathUnescape(escaped)
 	if err != nil {
-		return fmt.Errorf("building request path: %w", err)
+		return nil, fmt.Errorf("building request path: %w", err)
 	}
 	u.Path, u.RawPath = unescaped, escaped
-	if query != nil {
-		u.RawQuery = query.Encode()
+	u.RawQuery = ""
+	if len(cl.query) > 0 {
+		u.RawQuery = cl.query.Encode()
 	}
 
 	var rd io.Reader
-	if body != nil {
-		buf, err := json.Marshal(body)
-		if err != nil {
-			return fmt.Errorf("encoding request: %w", err)
-		}
-		rd = bytes.NewReader(buf)
+	if payload != nil {
+		rd = bytes.NewReader(payload)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, u.String(), rd)
+	req, err := http.NewRequestWithContext(ctx, cl.method, u.String(), rd)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+c.apiKey)
-	req.Header.Set("Accept", "application/json")
-	if body != nil {
+	if !cl.noAuth {
+		req.Header.Set("Authorization", "Bearer "+c.apiKey)
+	}
+	accept := cl.accept
+	if accept == "" {
+		accept = "application/json"
+	}
+	// problem+json is listed so an error is never refused as unacceptable.
+	req.Header.Set("Accept", accept+", application/problem+json")
+	if payload != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
+	if cl.ifMatch != "" {
+		req.Header.Set("If-Match", cl.ifMatch)
+	}
 
 	resp, err := c.hc.Do(req)
 	if err != nil {
-		return fmt.Errorf("calling headscale: %w", err)
+		return nil, fmt.Errorf("calling headscale: %w", err)
 	}
 	defer resp.Body.Close()
-	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
 	if err != nil {
-		return fmt.Errorf("reading headscale response: %w", err)
+		return nil, fmt.Errorf("reading headscale response: %w", err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return parseError(resp.StatusCode, respBody)
+		return nil, parseError(resp, body)
 	}
-	if out != nil {
-		if err := json.Unmarshal(respBody, out); err != nil {
-			return fmt.Errorf("decoding headscale response: %w", err)
-		}
-	}
-	return nil
+	return &reply{status: resp.StatusCode, etag: resp.Header.Get("ETag"), body: body}, nil
 }
 
-var versionRe = regexp.MustCompile(`v?(\d+\.\d+\.\d+[0-9A-Za-z.+-]*)`)
+// list walks every page of a v0 list and returns its rows. key names the
+// member that holds them ("nodes", "users", ...).
+func list[T any](ctx context.Context, c *Client, path, key string, query url.Values) ([]T, error) {
+	q := url.Values{}
+	for k, v := range query {
+		q[k] = v
+	}
+	q.Set("pageSize", strconv.Itoa(pageSize))
+	rows := []T{}
+	for page := 0; page < maxPages; page++ {
+		var out map[string]json.RawMessage
+		if _, err := c.send(ctx, call{method: http.MethodGet, path: path, query: q}, &out); err != nil {
+			return nil, err
+		}
+		if raw, ok := out[key]; ok && string(raw) != "null" {
+			var part []T
+			if err := json.Unmarshal(raw, &part); err != nil {
+				return nil, fmt.Errorf("decoding headscale %s: %w", key, err)
+			}
+			rows = append(rows, part...)
+		}
+		var next string
+		if raw, ok := out["nextPageToken"]; ok {
+			_ = json.Unmarshal(raw, &next)
+		}
+		if next == "" {
+			return rows, nil
+		}
+		if next == q.Get("pageToken") {
+			return nil, fmt.Errorf("headscale repeated a page token for %s", path)
+		}
+		q.Set("pageToken", next)
+	}
+	return nil, fmt.Errorf("headscale list %s did not end after %d pages", path, maxPages)
+}
 
-// ServerVersion fetches the unauthenticated /version endpoint (not part of
-// /api/v1) and extracts a semver-looking version string. Returns the raw body
-// as fallback when no version pattern is found.
-func (c *Client) ServerVersion(ctx context.Context) (string, error) {
-	u := *c.base
-	u.Path = strings.TrimRight(u.Path, "/") + "/version"
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
-	if err != nil {
-		return "", err
+// etagOf is the If-Match value of a node revision: the ETag is the revision
+// in quotes. An empty revision sends no If-Match, and headscale then writes
+// whatever the node holds.
+func etagOf(revision string) string {
+	if revision == "" {
+		return ""
 	}
-	resp, err := c.hc.Do(req)
-	if err != nil {
-		return "", err
+	if strings.HasPrefix(revision, `"`) || strings.HasPrefix(revision, `W/"`) {
+		return revision
 	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return "", err
-	}
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("headscale /version returned %d", resp.StatusCode)
-	}
-	text := strings.TrimSpace(string(body))
-	// The body may be plain text or JSON ({"version": "..."}).
-	var vj struct {
-		Version string `json:"version"`
-	}
-	if json.Unmarshal(body, &vj) == nil && vj.Version != "" {
-		text = vj.Version
-	}
-	if m := versionRe.FindStringSubmatch(text); m != nil {
-		return m[1], nil
-	}
-	return text, nil
+	return `"` + revision + `"`
 }

@@ -3,6 +3,7 @@ package policy
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -150,8 +151,8 @@ func (m *Manager) modelState(st *State, doc *aclmodel.Document) *ModelState {
 // (comments preserved), saves through the normal Save path (headscale check,
 // mode handling, version history) and then syncs the metadata sidecar.
 func (m *Manager) SaveModel(ctx context.Context, in *ModelInput) (*ModelSaveResult, error) {
-	m.modelMu.Lock()
-	defer m.modelMu.Unlock()
+	m.saveMu.Lock()
+	defer m.saveMu.Unlock()
 
 	if err := aclmodel.Validate(&in.Input); err != nil {
 		return nil, err
@@ -196,7 +197,17 @@ func (m *Manager) SaveModel(ctx context.Context, in *ModelInput) (*ModelSaveResu
 		if !aclmodel.EqualModels(check.Model, aclmodel.ModelFromInput(oldModel, &in.Input)) {
 			return nil, fmt.Errorf("internal: patched policy does not match the requested model")
 		}
-		sr, err := m.Save(ctx, newDoc, in.Comment)
+		// The write is guarded by the policy this patch was made from, so a
+		// change that lands in between is refused instead of overwritten.
+		sr, err := m.save(ctx, newDoc, in.Comment, st.Hash)
+		var conflict *ConflictError
+		if errors.As(err, &conflict) {
+			fresh, perr := aclmodel.ParseDocument(conflict.Current.Policy)
+			if perr != nil {
+				return nil, perr
+			}
+			return nil, &ModelConflictError{Current: m.modelState(conflict.Current, fresh)}
+		}
 		if err != nil {
 			return nil, err
 		}

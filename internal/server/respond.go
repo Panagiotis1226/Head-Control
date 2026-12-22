@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 
 	"github.com/panagiotis1226/head-control/internal/dnsrecords"
 	"github.com/panagiotis1226/head-control/internal/hsclient"
@@ -12,12 +13,26 @@ import (
 
 // apiError is the single error envelope the SPA consumes.
 type apiError struct {
-	Error struct {
-		Code             string `json:"code"`
-		Message          string `json:"message"`
-		HeadscaleMessage string `json:"headscaleMessage,omitempty"`
-		GRPCCode         int    `json:"grpcCode,omitempty"`
-	} `json:"error"`
+	Error apiErrorBody `json:"error"`
+}
+
+type apiErrorBody struct {
+	// Code is Head-Control's own code, or headscale's problem code (such as
+	// name_taken or policy_invalid) when headscale refused the request.
+	Code    string `json:"code"`
+	Message string `json:"message"`
+	// HeadscaleCode and HeadscaleStatus are set when the error came from
+	// headscale, whatever Code says.
+	HeadscaleCode   string `json:"headscaleCode,omitempty"`
+	HeadscaleStatus int    `json:"headscaleStatus,omitempty"`
+	// Fields lists the request fields headscale refused.
+	Fields []hsclient.FieldError `json:"fields,omitempty"`
+	// Details is headscale's own detail object for the code: the problems
+	// and failed tests of policy_invalid, the nodes of user_has_nodes, the
+	// tags of tags_not_permitted.
+	Details map[string]json.RawMessage `json:"details,omitempty"`
+	// RequestID is headscale's ID of the request, to find it in its log.
+	RequestID string `json:"requestId,omitempty"`
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -27,59 +42,91 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 }
 
 func writeErr(w http.ResponseWriter, status int, code, message string) {
-	var e apiError
-	e.Error.Code = code
-	e.Error.Message = message
-	writeJSON(w, status, e)
+	writeJSON(w, status, apiError{Error: apiErrorBody{Code: code, Message: message}})
 }
 
-// writeUpstreamErr maps an error from the headscale client (or the policy /
-// dns managers) onto the SPA envelope. Headscale's own 401 becomes a 502 —
-// an invalid upstream API key must never read as "your UI session expired".
-func writeUpstreamErr(w http.ResponseWriter, err error) {
+// upstreamError maps an error from the headscale client (or the policy and
+// DNS managers) onto the SPA envelope and the status to answer with.
+//
+// Headscale's own 401 becomes a 502: an invalid upstream API key must never
+// read as "your UI session expired". What headscale refused because of the
+// request itself (400, 409, 422) keeps its status and its code, so the UI
+// can tell name_taken from policy_invalid.
+func upstreamError(err error) (int, apiErrorBody) {
 	var nw *policy.NotWritableError
 	if errors.As(err, &nw) {
-		writeErr(w, http.StatusConflict, "policy_not_writable", nw.Reason)
-		return
+		return http.StatusConflict, apiErrorBody{Code: "policy_not_writable", Message: nw.Reason}
 	}
 	var conflict *dnsrecords.ConflictError
 	if errors.As(err, &conflict) {
-		var e apiError
-		e.Error.Code = "conflict"
-		e.Error.Message = conflict.Error()
-		writeJSON(w, http.StatusConflict, e)
-		return
+		return http.StatusConflict, apiErrorBody{Code: "conflict", Message: conflict.Error()}
 	}
 
-	var he *hsclient.Error
-	if errors.As(err, &he) {
-		var e apiError
-		e.Error.HeadscaleMessage = he.Message
-		e.Error.GRPCCode = he.Code
-		switch {
-		case hsclient.IsUnauthenticated(err):
-			e.Error.Code = "headscale_unauthenticated"
-			e.Error.Message = "headscale rejected this server's API key (expired or revoked). Create a new key with `headscale apikeys create` and update HEADSCALE_API_KEY."
-			writeJSON(w, http.StatusBadGateway, e)
-		case he.Code == hsclient.CodeInvalidArgument:
-			e.Error.Code = "invalid_argument"
-			e.Error.Message = he.Message
-			writeJSON(w, http.StatusBadRequest, e)
-		case he.Code == hsclient.CodeNotFound:
-			e.Error.Code = "not_found"
-			e.Error.Message = he.Message
-			writeJSON(w, http.StatusNotFound, e)
-		default:
-			e.Error.Code = "headscale_error"
-			e.Error.Message = he.Message
-			if e.Error.Message == "" {
-				e.Error.Message = "headscale returned an unexpected response"
-			}
-			writeJSON(w, http.StatusBadGateway, e)
-		}
-		return
+	he, ok := hsclient.AsError(err)
+	if !ok {
+		return http.StatusBadGateway, apiErrorBody{Code: "upstream_error", Message: err.Error()}
 	}
-	writeErr(w, http.StatusBadGateway, "upstream_error", err.Error())
+	e := apiErrorBody{
+		Message: he.Message(), HeadscaleCode: he.Code, HeadscaleStatus: he.HTTPStatus,
+		Fields: he.Fields, Details: he.Details, RequestID: he.RequestID,
+	}
+	switch {
+	case hsclient.IsUnauthenticated(err):
+		e.Code = "headscale_unauthenticated"
+		e.Message = "headscale rejected this server's API key (expired or revoked). Create a new key with `headscale api keys create` and update HEADSCALE_API_KEY."
+		return http.StatusBadGateway, e
+	case hsclient.IsRateLimited(err):
+		e.Code = "headscale_rate_limited"
+		e.Message = "headscale's rate limit refused the request (api.rate_limit in its configuration). Try again in a moment."
+		return http.StatusTooManyRequests, e
+	case hsclient.IsNotFound(err):
+		e.Code = "not_found"
+		if e.Message == "" {
+			e.Message = "headscale does not know this object"
+		}
+		return http.StatusNotFound, e
+	case hsclient.IsConflict(err):
+		e.Code = "conflict"
+		return http.StatusConflict, e
+	case he.Code == hsclient.CodeForbidden:
+		e.Code = "headscale_forbidden"
+		return http.StatusBadGateway, e
+	case he.Code != "" && (he.HTTPStatus == http.StatusBadRequest || he.HTTPStatus == http.StatusConflict ||
+		he.HTTPStatus == http.StatusUnprocessableEntity):
+		e.Code = he.Code
+		return he.HTTPStatus, e
+	case he.HTTPStatus == http.StatusBadRequest:
+		// The legacy API answers without a problem code.
+		e.Code = "invalid_argument"
+		return http.StatusBadRequest, e
+	case he.Code == hsclient.CodeUnhealthy:
+		e.Code = "headscale_unhealthy"
+		return http.StatusBadGateway, e
+	}
+	e.Code = "headscale_error"
+	if e.Message == "" {
+		e.Message = "headscale returned an unexpected response"
+	}
+	return http.StatusBadGateway, e
+}
+
+// writeUpstreamErr answers with what upstreamError makes of err.
+func writeUpstreamErr(w http.ResponseWriter, err error) {
+	writeUpstreamErrWith(w, err, nil)
+}
+
+// writeUpstreamErrWith is writeUpstreamErr with further members beside
+// "error", such as the fresh object after a conflict.
+func writeUpstreamErrWith(w http.ResponseWriter, err error, extra map[string]any) {
+	status, body := upstreamError(err)
+	if he, ok := hsclient.AsError(err); ok && he.RetryAfter > 0 && status == http.StatusTooManyRequests {
+		w.Header().Set("Retry-After", strconv.Itoa(int(he.RetryAfter.Seconds())))
+	}
+	out := map[string]any{"error": body}
+	for k, v := range extra {
+		out[k] = v
+	}
+	writeJSON(w, status, out)
 }
 
 // decodeBody reads a JSON request body into v (1MB cap).

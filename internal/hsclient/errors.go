@@ -2,98 +2,282 @@ package hsclient
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
+	"strconv"
 	"strings"
+	"time"
 )
 
-// gRPC status codes that headscale's grpc-gateway surfaces in error bodies.
+// Problem codes of headscale's API v0 that Head-Control acts on. The server
+// may add codes in any release; an unknown one is shown with its text.
 const (
-	CodeInvalidArgument  = 3
-	CodeNotFound         = 5
-	CodePermissionDenied = 7
-	CodeFailedPrecond    = 9
-	CodeUnimplemented    = 12
-	CodeInternal         = 13
-	CodeUnavailable      = 14
-	CodeUnauthenticated  = 16
+	CodeAuthRequestKind     = "auth_request_kind"
+	CodeEmailTaken          = "email_taken"
+	CodeExpiryInPast        = "expiry_in_past"
+	CodeExpiryRequired      = "expiry_required"
+	CodeForbidden           = "forbidden"
+	CodeInternal            = "internal"
+	CodeInvalidField        = "invalid_field"
+	CodeInvalidRequest      = "invalid_request"
+	CodeNameTaken           = "name_taken"
+	CodeNotFound            = "not_found"
+	CodePolicyInvalid       = "policy_invalid"
+	CodePolicyReadOnly      = "policy_read_only"
+	CodePreconditionFailed  = "precondition_failed"
+	CodeRateLimited         = "rate_limited"
+	CodeRegistrationRefused = "registration_refused"
+	CodeTagsNotPermitted    = "tags_not_permitted"
+	CodeUnauthorized        = "unauthorized"
+	CodeUnhealthy           = "unhealthy"
+	CodeUpdateRefused       = "update_refused"
+	CodeUserChanged         = "user_changed"
+	CodeUserHasNodes        = "user_has_nodes"
+	CodeUserManagedByOIDC   = "user_managed_by_oidc"
 )
 
-// Error is a failure reported by the headscale API. Headscale answers errors
-// as gRPC rpcStatus JSON: {"code": <grpc code>, "message": "...", "details": []}.
+// FieldError is one refused field of a request.
+type FieldError struct {
+	Location string `json:"location"`
+	Message  string `json:"message"`
+}
+
+// ProblemObject names the object a problem is about, when there is one.
+type ProblemObject struct {
+	Kind string `json:"kind"`
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// Error is a failure reported by headscale, decoded from its
+// application/problem+json body (RFC 9457 with headscale's members).
 type Error struct {
-	HTTPStatus int    `json:"httpStatus"`
-	Code       int    `json:"code"`
-	Message    string `json:"message"`
-	Raw        string `json:"-"`
+	HTTPStatus int `json:"httpStatus"`
+	// Code is headscale's stable name for the failure, such as name_taken.
+	// It is empty when the answer was not a problem document (a reverse
+	// proxy's error page, for example).
+	Code   string `json:"code"`
+	Title  string `json:"title,omitempty"`
+	Detail string `json:"detail,omitempty"`
+	// Fields lists the request fields the server refused.
+	Fields []FieldError `json:"errors,omitempty"`
+	// Details depends on Code; PolicyInvalid decodes the one of
+	// policy_invalid.
+	Details   map[string]json.RawMessage `json:"details,omitempty"`
+	Object    *ProblemObject             `json:"object,omitempty"`
+	RequestID string                     `json:"requestId,omitempty"`
+	// RetryAfter is the wait a 429 or 503 asked for, zero when it named none.
+	RetryAfter time.Duration `json:"-"`
+	Raw        string        `json:"-"`
+}
+
+// Message is the sentence to show a person: the detail, the field errors
+// when the detail says nothing about them, or the title.
+func (e *Error) Message() string {
+	msg := e.Detail
+	if msg == "" {
+		msg = e.Title
+	}
+	if len(e.Fields) > 0 {
+		parts := make([]string, 0, len(e.Fields))
+		for _, f := range e.Fields {
+			if f.Location != "" {
+				parts = append(parts, f.Location+": "+f.Message)
+			} else {
+				parts = append(parts, f.Message)
+			}
+		}
+		fields := strings.Join(parts, "; ")
+		if msg == "" {
+			msg = fields
+		} else if !strings.Contains(msg, e.Fields[0].Message) {
+			msg += " (" + fields + ")"
+		}
+	}
+	return msg
 }
 
 func (e *Error) Error() string {
-	if e.Message != "" {
-		return fmt.Sprintf("headscale: %s (grpc code %d, http %d)", e.Message, e.Code, e.HTTPStatus)
+	if msg := e.Message(); msg != "" {
+		if e.Code != "" {
+			return fmt.Sprintf("headscale: %s (%s, http %d)", msg, e.Code, e.HTTPStatus)
+		}
+		return fmt.Sprintf("headscale: %s (http %d)", msg, e.HTTPStatus)
 	}
 	return fmt.Sprintf("headscale: http %d: %s", e.HTTPStatus, truncate(e.Raw, 200))
 }
 
-// IsNotFound reports whether err is a headscale NotFound error.
-func IsNotFound(err error) bool { return hasCode(err, CodeNotFound) }
+// AsError returns the headscale *Error inside err, if there is one.
+func AsError(err error) (*Error, bool) {
+	var he *Error
+	if errors.As(err, &he) {
+		return he, true
+	}
+	return nil, false
+}
 
-// IsInvalidArgument reports whether err is a headscale InvalidArgument error.
-func IsInvalidArgument(err error) bool { return hasCode(err, CodeInvalidArgument) }
+// IsCode reports whether err is a headscale problem with this code.
+func IsCode(err error, code string) bool {
+	he, ok := AsError(err)
+	return ok && he.Code == code
+}
+
+// IsNotFound reports whether headscale answered that the object does not
+// exist.
+func IsNotFound(err error) bool {
+	he, ok := AsError(err)
+	return ok && (he.Code == CodeNotFound || (he.Code == "" && he.HTTPStatus == http.StatusNotFound))
+}
 
 // IsUnauthenticated reports whether headscale rejected our API key.
 func IsUnauthenticated(err error) bool {
-	var he *Error
-	if !asError(err, &he) {
-		return false
+	he, ok := AsError(err)
+	return ok && (he.Code == CodeUnauthorized || he.HTTPStatus == http.StatusUnauthorized)
+}
+
+// IsConflict reports whether a write was refused because the object changed
+// since the revision or ETag the caller sent.
+func IsConflict(err error) bool { return IsCode(err, CodePreconditionFailed) }
+
+// IsRateLimited reports whether headscale's rate limit refused the call.
+func IsRateLimited(err error) bool {
+	he, ok := AsError(err)
+	return ok && (he.Code == CodeRateLimited || he.HTTPStatus == http.StatusTooManyRequests)
+}
+
+// IsPolicyReadOnly reports whether a policy write was refused because
+// headscale reads its policy from a file (policy.mode: file).
+func IsPolicyReadOnly(err error) bool { return IsCode(err, CodePolicyReadOnly) }
+
+// PolicyError is one problem headscale found in a policy. Line and Column
+// are 1-based and nil when the problem has no position.
+type PolicyError struct {
+	Message string `json:"message"`
+	Line    *int   `json:"line"`
+	Column  *int   `json:"column"`
+}
+
+// FailedTest is one test of the policy's tests or sshTests that did not
+// hold.
+type FailedTest struct {
+	Kind   string  `json:"kind"` // "acl" or "ssh"
+	Index  int     `json:"index"`
+	Src    string  `json:"src"`
+	Dst    string  `json:"dst"`
+	User   *string `json:"user"`
+	Want   string  `json:"want"`
+	Got    string  `json:"got"`
+	Line   *int    `json:"line"`
+	Column *int    `json:"column"`
+}
+
+// PolicyInvalidDetails is what headscale found wrong with a policy. The
+// lists hold the first problems up to the server's cap; the counts are of
+// all of them.
+type PolicyInvalidDetails struct {
+	PolicyErrors     []PolicyError `json:"policyErrors"`
+	PolicyErrorCount int           `json:"policyErrorCount"`
+	FailedTests      []FailedTest  `json:"failedTests"`
+	FailedTestCount  int           `json:"failedTestCount"`
+	TestsNotRun      int           `json:"testsNotRun"`
+}
+
+// PolicyInvalid returns the details of a policy_invalid problem.
+func PolicyInvalid(err error) (*PolicyInvalidDetails, bool) {
+	he, ok := AsError(err)
+	if !ok || he.Code != CodePolicyInvalid {
+		return nil, false
 	}
-	return he.Code == CodeUnauthenticated || he.HTTPStatus == 401
+	d := &PolicyInvalidDetails{PolicyErrors: []PolicyError{}, FailedTests: []FailedTest{}}
+	decodeDetail(he, "policyErrors", &d.PolicyErrors)
+	decodeDetail(he, "policyErrorCount", &d.PolicyErrorCount)
+	decodeDetail(he, "failedTests", &d.FailedTests)
+	decodeDetail(he, "failedTestCount", &d.FailedTestCount)
+	decodeDetail(he, "testsNotRun", &d.TestsNotRun)
+	return d, true
 }
 
-// IsPolicyUpdateDisabled reports whether a SetPolicy call failed because
-// headscale runs with policy.mode: file. There is no dedicated code for this;
-// headscale returns types.ErrPolicyUpdateIsDisabled whose message text is the
-// only reliable signal, so match on the message substring.
-func IsPolicyUpdateDisabled(err error) bool {
-	var he *Error
-	if !asError(err, &he) {
-		return false
+// DetailStrings returns a list of strings from a problem's details, such as
+// the tags of tags_not_permitted.
+func DetailStrings(err error, key string) []string {
+	he, ok := AsError(err)
+	if !ok {
+		return nil
 	}
-	msg := strings.ToLower(he.Message)
-	return strings.Contains(msg, "policy update is disabled") ||
-		strings.Contains(msg, "update is disabled for modes other than")
+	var out []string
+	decodeDetail(he, key, &out)
+	return out
 }
 
-func hasCode(err error, code int) bool {
-	var he *Error
-	return asError(err, &he) && he.Code == code
+// DetailNodes returns the nodes a problem names, such as those of
+// user_has_nodes.
+func DetailNodes(err error) []NodeRef {
+	he, ok := AsError(err)
+	if !ok {
+		return nil
+	}
+	var out []NodeRef
+	decodeDetail(he, "nodes", &out)
+	return out
 }
 
-func asError(err error, target **Error) bool {
-	for err != nil {
-		if he, ok := err.(*Error); ok {
-			*target = he
-			return true
+func decodeDetail(e *Error, key string, into any) {
+	if raw, ok := e.Details[key]; ok && string(raw) != "null" {
+		_ = json.Unmarshal(raw, into)
+	}
+}
+
+// parseError builds an *Error from a non-2xx response, tolerating bodies
+// that are not problem documents (HTML from a misconfigured reverse proxy,
+// or the gRPC-style JSON of the legacy /api/v1).
+func parseError(resp *http.Response, body []byte) *Error {
+	e := &Error{HTTPStatus: resp.StatusCode, Raw: string(body)}
+	var doc struct {
+		Code      json.RawMessage `json:"code"`
+		Title     string          `json:"title"`
+		Detail    string          `json:"detail"`
+		Message   string          `json:"message"` // legacy /api/v1
+		Errors    []FieldError    `json:"errors"`
+		Details   json.RawMessage `json:"details"`
+		Object    *ProblemObject  `json:"object"`
+		RequestID string          `json:"requestId"`
+	}
+	if json.Unmarshal(body, &doc) == nil {
+		// v0 sends a string code; the legacy API a gRPC number, which is not
+		// a problem code and is left out.
+		var code string
+		if json.Unmarshal(doc.Code, &code) == nil {
+			e.Code = code
 		}
-		u, ok := err.(interface{ Unwrap() error })
-		if !ok {
-			return false
+		e.Title, e.Detail = doc.Title, doc.Detail
+		if e.Detail == "" {
+			e.Detail = doc.Message
 		}
-		err = u.Unwrap()
+		e.Fields, e.Object, e.RequestID = doc.Errors, doc.Object, doc.RequestID
+		var details map[string]json.RawMessage
+		if json.Unmarshal(doc.Details, &details) == nil && len(details) > 0 {
+			e.Details = details
+		}
 	}
-	return false
-}
-
-// parseError builds an *Error from a non-2xx response body, tolerating
-// non-JSON bodies (e.g. HTML from a misconfigured reverse proxy).
-func parseError(httpStatus int, body []byte) *Error {
-	e := &Error{HTTPStatus: httpStatus, Raw: string(body)}
-	var status struct {
-		Code    int    `json:"code"`
-		Message string `json:"message"`
+	if e.Code == "" {
+		// No problem document: name the common cases so callers can still
+		// tell them apart.
+		switch resp.StatusCode {
+		case http.StatusUnauthorized:
+			e.Code = CodeUnauthorized
+		case http.StatusTooManyRequests:
+			e.Code = CodeRateLimited
+		}
 	}
-	if json.Unmarshal(body, &status) == nil && (status.Code != 0 || status.Message != "") {
-		e.Code = status.Code
-		e.Message = status.Message
+	if ra := resp.Header.Get("Retry-After"); ra != "" {
+		if secs, err := strconv.Atoi(strings.TrimSpace(ra)); err == nil && secs >= 0 {
+			e.RetryAfter = time.Duration(secs) * time.Second
+		} else if at, err := http.ParseTime(ra); err == nil {
+			if d := time.Until(at); d > 0 {
+				e.RetryAfter = d
+			}
+		}
 	}
 	return e
 }

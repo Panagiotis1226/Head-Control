@@ -17,7 +17,6 @@ import (
 	"github.com/panagiotis1226/head-control/internal/auth"
 	"github.com/panagiotis1226/head-control/internal/config"
 	"github.com/panagiotis1226/head-control/internal/dnsrecords"
-	"github.com/panagiotis1226/head-control/internal/dockerint"
 	"github.com/panagiotis1226/head-control/internal/hsclient"
 	"github.com/panagiotis1226/head-control/internal/policy"
 	"github.com/panagiotis1226/head-control/internal/store"
@@ -36,7 +35,6 @@ type Server struct {
 	auth   *auth.Manager
 	policy *policy.Manager
 	dns    *dnsrecords.Manager
-	docker *dockerint.Client // nil when integration disabled
 	health *healthMonitor
 
 	warnProxy sync.Once // one-time hint about an unlisted reverse proxy
@@ -51,23 +49,14 @@ type Server struct {
 
 // New assembles a Server from configuration.
 func New(cfg *config.Config, log *slog.Logger, hs *hsclient.Client, st *store.Store) *Server {
-	var docker *dockerint.Client
-	if cfg.DockerEnabled() {
-		docker = dockerint.New(cfg.DockerSock, cfg.DockerContainerLabel, cfg.DockerContainerName)
-	}
-	var reloader policy.Reloader
-	if docker != nil {
-		reloader = docker
-	}
 	s := &Server{
 		cfg:    cfg,
 		log:    log,
 		hs:     hs,
 		st:     st,
 		auth:   auth.New(st, cfg.AdminPassword, cfg.AdminPasswordHash, cfg.SessionLifetime, cfg.SessionMaxLifetime, cfg.CookieSecure),
-		policy: policy.New(hs, st, log, cfg.PolicyMode, cfg.PolicyFilePath, reloader),
+		policy: policy.New(hs, st, log, cfg.PolicyFilePath),
 		dns:    dnsrecords.New(cfg.ExtraRecordsPath, st),
-		docker: docker,
 		health: newHealthMonitor(hs, log),
 
 		blockedAudit: map[string]time.Time{},
@@ -190,7 +179,7 @@ func (s *Server) apiRoutes(r chi.Router) {
 
 		r.Get("/hs/users", s.handleListUsers)
 		r.Post("/hs/users", s.handleCreateUser)
-		r.Post("/hs/users/{id}/rename", s.handleRenameUser)
+		r.Patch("/hs/users/{id}", s.handleUpdateUser)
 		r.Delete("/hs/users/{id}", s.handleDeleteUser)
 
 		r.Get("/hs/nodes", s.handleListNodes)
@@ -200,29 +189,29 @@ func (s *Server) apiRoutes(r chi.Router) {
 		r.Post("/hs/nodes/{id}/tags", s.handleSetTags)
 		r.Post("/hs/nodes/{id}/expire", s.handleExpireNode)
 		r.Post("/hs/nodes/{id}/routes", s.handleSetRoutes)
+		r.Post("/hs/nodes/{id}/approval", s.handleSetApproval)
 		r.Post("/hs/nodes/backfillips", s.handleBackfillIPs)
 		r.Post("/hs/debug/node", s.handleDebugCreateNode)
 
+		r.Post("/hs/auth/lookup", s.handleAuthLookup)
 		r.Post("/hs/register", s.handleRegister)
 		r.Post("/hs/auth/approve", s.handleAuthApprove)
 		r.Post("/hs/auth/reject", s.handleAuthReject)
 		r.Get("/handoffs", s.handleListHandoffs)
 
-		r.Get("/hs/preauthkeys", s.handleListPreAuthKeys)
-		r.Post("/hs/preauthkeys", s.handleCreatePreAuthKey)
-		r.Post("/hs/preauthkeys/expire", s.handleExpirePreAuthKey)
-		r.Delete("/hs/preauthkeys/{id}", s.handleDeletePreAuthKey)
+		r.Get("/hs/authkeys", s.handleListAuthKeys)
+		r.Post("/hs/authkeys", s.handleCreateAuthKey)
+		r.Delete("/hs/authkeys/{id}", s.handleRevokeAuthKey)
 		r.Put("/keylabels/{id}", s.handleSetKeyLabel)
 
 		r.Get("/hs/apikeys", s.handleListAPIKeys)
 		r.Post("/hs/apikeys", s.handleCreateAPIKey)
-		r.Post("/hs/apikeys/expire", s.handleExpireAPIKey)
-		r.Delete("/hs/apikeys/{prefix}", s.handleDeleteAPIKey)
+		r.Delete("/hs/apikeys/{id}", s.handleRevokeAPIKey)
 
 		r.Get("/policy", s.handleGetPolicy)
 		r.Put("/policy", s.handleSetPolicy)
 		r.Post("/policy/check", s.handleCheckPolicy)
-		r.Post("/policy/reload-confirmed", s.handleConfirmPolicyReload)
+		r.Post("/policy/reload", s.handleReloadPolicy)
 		r.Get("/policy/versions", s.handleListPolicyVersions)
 		r.Get("/policy/versions/{id}", s.handleGetPolicyVersion)
 		r.Get("/policy/model", s.handleGetPolicyModel)

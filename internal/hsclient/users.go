@@ -6,59 +6,80 @@ import (
 	"net/url"
 )
 
-// UserFilter narrows ListUsers. All fields are optional exact matches.
+// UserFilter narrows ListUsers. Both fields are optional exact matches.
 type UserFilter struct {
-	ID    string
 	Name  string
 	Email string
 }
 
-// ListUsers returns users, optionally filtered. GET /api/v1/user
-func (c *Client) ListUsers(ctx context.Context, filter UserFilter) ([]User, error) {
+// ListUsers returns the users, in ID order. GET /users
+func (c *Client) ListUsers(ctx context.Context, f UserFilter) ([]User, error) {
 	q := url.Values{}
-	if filter.ID != "" {
-		q.Set("id", filter.ID)
+	if f.Name != "" {
+		q.Set("name", f.Name)
 	}
-	if filter.Name != "" {
-		q.Set("name", filter.Name)
+	if f.Email != "" {
+		q.Set("email", f.Email)
 	}
-	if filter.Email != "" {
-		q.Set("email", filter.Email)
-	}
-	var out struct {
-		Users []User `json:"users"`
-	}
-	if err := c.do(ctx, http.MethodGet, "/user", q, nil, &out); err != nil {
-		return nil, err
-	}
-	return out.Users, nil
+	return list[User](ctx, c, "/users", "users", q)
 }
 
-// CreateUser creates a user. POST /api/v1/user
+// GetUser returns one user. GET /users/{id}
+func (c *Client) GetUser(ctx context.Context, id string) (*User, error) {
+	var out User
+	if _, err := c.send(ctx, call{method: http.MethodGet, path: "/users/" + url.PathEscape(id)}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// CreateUser creates a user. POST /users
 func (c *Client) CreateUser(ctx context.Context, req CreateUserRequest) (*User, error) {
-	var out struct {
-		User *User `json:"user"`
-	}
-	if err := c.do(ctx, http.MethodPost, "/user", nil, req, &out); err != nil {
+	var out User
+	if _, err := c.send(ctx, call{method: http.MethodPost, path: "/users", body: req}, &out); err != nil {
 		return nil, err
 	}
-	return out.User, nil
+	return &out, nil
 }
 
-// RenameUser renames the user with numeric ID oldID.
-// POST /api/v1/user/{oldId}/rename/{newName}
-func (c *Client) RenameUser(ctx context.Context, oldID, newName string) (*User, error) {
-	var out struct {
-		User *User `json:"user"`
-	}
-	path := "/user/" + url.PathEscape(oldID) + "/rename/" + url.PathEscape(newName)
-	if err := c.do(ctx, http.MethodPost, path, nil, nil, &out); err != nil {
+// UpdateUser changes the fields of up that are set. A user that comes from
+// OIDC cannot be changed (user_managed_by_oidc). PATCH /users/{id}
+func (c *Client) UpdateUser(ctx context.Context, id string, up UserUpdate) (*User, error) {
+	var out User
+	if _, err := c.send(ctx, call{method: http.MethodPatch, path: "/users/" + url.PathEscape(id), body: up}, &out); err != nil {
 		return nil, err
 	}
-	return out.User, nil
+	return &out, nil
 }
 
-// DeleteUser deletes the user with numeric ID id. DELETE /api/v1/user/{id}
-func (c *Client) DeleteUser(ctx context.Context, id string) error {
-	return c.do(ctx, http.MethodDelete, "/user/"+url.PathEscape(id), nil, nil, nil)
+// DeleteUserOptions selects what DeleteUser does.
+type DeleteUserOptions struct {
+	// WithNodes deletes the nodes the user owns too. Without it a user that
+	// has nodes is refused with user_has_nodes.
+	WithNodes bool
+	// DryRun answers what the delete would remove and removes nothing.
+	DryRun bool
+	// Expect is the Expect of a dry run: the delete is refused with
+	// user_changed when a node or key of the user came or went since.
+	Expect string
+}
+
+// DeleteUser removes a user with the auth keys and API keys it owns, in one
+// step that cannot be undone. DELETE /users/{id}
+func (c *Client) DeleteUser(ctx context.Context, id string, opts DeleteUserOptions) (*DeletedUser, error) {
+	q := url.Values{}
+	if opts.WithNodes {
+		q.Set("withNodes", "true")
+	}
+	if opts.DryRun {
+		q.Set("dryRun", "true")
+	}
+	if opts.Expect != "" {
+		q.Set("expect", opts.Expect)
+	}
+	var out DeletedUser
+	if _, err := c.send(ctx, call{method: http.MethodDelete, path: "/users/" + url.PathEscape(id), query: q}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
 }
