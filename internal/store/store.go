@@ -102,6 +102,9 @@ func Open(dataDir string) (*Store, error) {
 	}
 
 	path := filepath.Join(dataDir, "headcontrol.db")
+	if err := restrictDBFiles(path); err != nil {
+		return nil, err
+	}
 	db, err := sql.Open("sqlite", path+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)")
 	if err != nil {
 		return nil, fmt.Errorf("opening sqlite db: %w", err)
@@ -112,7 +115,34 @@ func Open(dataDir string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("migrating schema: %w", err)
 	}
+	// The write-ahead files exist from here on; SQLite gives them the
+	// database's mode, this makes sure of it.
+	if err := restrictDBFiles(path); err != nil {
+		db.Close()
+		return nil, err
+	}
 	return &Store{db: db}, nil
+}
+
+// dbFileMode is owner-only: the database holds the audit log, the policy
+// history and the sessions' CSRF tokens. With a bind mount the files are
+// otherwise readable by every user of the host.
+const dbFileMode = 0o600
+
+// restrictDBFiles creates the database file owner-only if it is not there
+// yet, and sets the database and its write-ahead files to that mode. A file
+// that cannot be changed (owned by someone else) is left as it is: the
+// database still opens, or fails with SQLite's own error.
+func restrictDBFiles(path string) error {
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, dbFileMode)
+	if err != nil {
+		return fmt.Errorf("creating the database file %s: %w", path, err)
+	}
+	f.Close()
+	for _, p := range []string{path, path + "-wal", path + "-shm"} {
+		_ = os.Chmod(p, dbFileMode) // missing or not ours: nothing to do
+	}
+	return nil
 }
 
 // OpenMemory opens an in-memory store for tests.
