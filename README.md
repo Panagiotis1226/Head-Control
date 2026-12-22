@@ -3,11 +3,20 @@
 [![CI](https://github.com/Panagiotis1226/Head-Control/actions/workflows/ci.yaml/badge.svg)](https://github.com/Panagiotis1226/Head-Control/actions/workflows/ci.yaml)
 [![Release](https://img.shields.io/github/v/release/Panagiotis1226/Head-Control)](https://github.com/Panagiotis1226/Head-Control/releases)
 [![Container](https://img.shields.io/badge/ghcr.io-head--control-blue?logo=docker)](https://github.com/Panagiotis1226/Head-Control/pkgs/container/head-control)
-[![License](https://img.shields.io/badge/license-MIT%20%2B%20Commons%20Clause-green)](LICENSE)
+[![License](https://img.shields.io/badge/license-AGPL--3.0-green)](LICENSE)
 [![Ko-fi](https://img.shields.io/badge/Ko--fi-support-ff5e5b?logo=kofi&logoColor=white)](https://ko-fi.com/panagiotis1226)
 
 **A self-hosted admin console for [headscale](https://github.com/juanfont/headscale) v0.29.x** — the
 Tailscale control-plane experience, for your own coordination server.
+
+> **Headscale 0.30? Testers wanted.** Pre-releases of Head-Control 0.3 for headscale 0.30 are
+> ready to test: image `ghcr.io/panagiotis1226/head-control:hs-v0.30`, documentation on the
+> [`headscale-0.30` branch](https://github.com/Panagiotis1226/Head-Control/tree/headscale-0.30).
+> Whatever breaks or reads wrong, please
+> [open an issue](https://github.com/Panagiotis1226/Head-Control/issues/new/choose).
+
+Not to be confused with [HeadControl](https://github.com/ahmadzip/HeadControl), a different project
+(a minimal dashboard built with Go and HTMX).
 
 - **One `docker-compose.yaml` to deploy.** Prebuilt multi-arch image on ghcr.io — no cloning, no building.
 - **The headscale API key never touches your browser.** Head-Control's Go backend holds it
@@ -28,7 +37,8 @@ Tailscale control-plane experience, for your own coordination server.
 
 > **Compatibility:** Head-Control 0.x targets **headscale v0.29.0 – v0.29.9** (tested against
 > v0.29.9). Headscale 0.26–0.28 are unsupported (different node/key APIs). Headscale 0.30 changes
-> the API fundamentally (gRPC removal, new error format) and will need the next Head-Control major.
+> the API fundamentally (gRPC removal, new error format); it is supported by the Head-Control 0.3
+> pre-releases (see above), not by 0.2.
 > The UI detects your server version at runtime and warns on mismatch.
 
 ## Quick start
@@ -227,12 +237,19 @@ GitHub Actions are pinned to exact commits, and Dependabot keeps those pins curr
 
 ## AI disclosure
 
-This is a vibe-coded project: the codebase was co-authored with **Claude** (Anthropic's AI),
-which wrote the bulk of the implementation under human direction, with human edits, review, and
-real-world testing on top. The design was researched against the headscale v0.29.3 source and
-the behavior verified end-to-end against a live headscale server before release — but you should
-weigh the AI co-authorship in your own trust assessment, as with any dependency. Bug reports are
-very welcome; they get fixed the same way the code was written.
+Most of Head-Control's code was written by **Claude** (Anthropic's AI) under the maintainer's
+direction. The maintainer decides what is built and is responsible for what ships. Weigh that in
+your own trust assessment, as with any dependency. What stands behind a release:
+
+- every call to headscale is checked against headscale's published API document;
+- CI runs the built image against a real headscale for every pull request, before anything reaches
+  `main`;
+- a vulnerability scan of the Go toolchain, modules and frontend packages runs on every push and
+  weekly;
+- the code has had security reviews; findings and fixes are in the changelog;
+- releases are tested on a real deployment before they are published.
+
+Bug reports are very welcome.
 
 ## Support
 
@@ -241,7 +258,9 @@ If Head-Control is useful to you, you can support its development on
 
 ## License
 
-[MIT with Commons Clause](LICENSE) — free for anyone to use, modify, and self-host, personally or
-inside a company. What the Commons Clause removes is the right to **sell** Head-Control: no selling
-the software itself, and no paid hosting/consulting/support offerings whose value derives
-substantially from it.
+[GNU AGPL v3](LICENSE) — open source. Free to use, change and self-host, personally or inside a
+company. If you offer a changed version to others, including as a hosted service, you must give
+them its source under the same licence.
+
+Copyright © 2026 Panagiotis. Versions up to 0.2.2 and 0.3.0-alpha.4 were released under MIT with
+the Commons Clause.

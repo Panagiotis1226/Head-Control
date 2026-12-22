@@ -121,7 +121,7 @@ func evaluateSupport(version string) (bool, string) {
 	if major != 0 || minor < config.MinHeadscaleMinor || minor > config.MaxHeadscaleMinor {
 		note := fmt.Sprintf("headscale v%s detected; this UI targets v0.%d.x — some operations may fail.", version, config.MaxHeadscaleMinor)
 		if major > 0 || minor > config.MaxHeadscaleMinor {
-			note += " Newer headscale releases change the API (0.30 removes gRPC and reworks errors)."
+			note += " Headscale 0.30 replaces the API: use the Head-Control 0.3 pre-releases for it (image tag hs-v0.30)."
 		}
 		return false, note
 	}
