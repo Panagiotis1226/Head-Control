@@ -98,6 +98,14 @@ func (d *Document) Plan(in *Input) (*Patch, error) {
 		}
 	}
 
+	if in.DerpMap != nil {
+		regions, err := in.DerpMap.canonical()
+		if err != nil {
+			return nil, err
+		}
+		ops = append(ops, d.diffDerpMap(ptr("derpMap"), in.DerpMap.OmitDefaultRegions, regions, unit)...)
+	}
+
 	p := &Patch{Ops: len(ops), ops: ops, trailing: map[string]bool{}, wasEmpty: map[string]bool{}}
 	if len(ops) == 0 {
 		p.bytes = []byte("[]")
@@ -717,7 +725,7 @@ func EqualModels(a, b Model) bool {
 			return false
 		}
 	}
-	return boolValue(a.RandomizeClientPort) == boolValue(b.RandomizeClientPort)
+	return boolValue(a.RandomizeClientPort) == boolValue(b.RandomizeClientPort) && equalDerpMaps(a.DerpMap, b.DerpMap)
 }
 
 func boolValue(b *bool) bool { return b != nil && *b }
@@ -758,6 +766,13 @@ func ModelFromInput(old Model, in *Input) Model {
 	if in.RandomizeClientPort != nil {
 		v := *in.RandomizeClientPort
 		m.RandomizeClientPort = &v
+	}
+	if in.DerpMap != nil {
+		regions, _ := in.DerpMap.canonical() // Validate has checked it
+		if regions == nil {
+			regions = map[string]string{}
+		}
+		m.DerpMap = DerpMap{OmitDefaultRegions: in.DerpMap.OmitDefaultRegions, Regions: regions}
 	}
 	return m
 }

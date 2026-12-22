@@ -120,7 +120,7 @@ jobs:
           # fake, against this real server: every call Head-Control makes,
           # with the answers and errors it relies on.
           HEADSCALE_LIVE_URL=http://127.0.0.1:8080 HEADSCALE_LIVE_API_KEY="$APIKEY" \
-            go test -count=1 -run '^TestLive$' -v ./internal/hsclient
+            go test -count=1 -run '^TestLive' -v ./internal/hsclient
 
           # A fresh named volume at /data is deliberate: it regression-tests
           # that the image seeds /data with nonroot ownership (a root-owned

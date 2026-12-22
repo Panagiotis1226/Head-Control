@@ -3,8 +3,10 @@
 // delete with a reference warning.
 
 import { useMemo, useState, type Dispatch, type ReactNode } from "react";
+import { useHeadscaleConfig } from "../../api/queries";
 import { ConfirmDialog } from "../../components/common";
 import { Badge, Button, EmptyState, Field, Input, Modal, Table, Td, Th, cn } from "../../components/ui";
+import { configOn, parseConfigDoc } from "../../lib/configDoc";
 import { SelectorChip, SelectorPicker } from "./inputs";
 import {
   isIpOrCidr,
@@ -275,6 +277,14 @@ export function TagOwnersTab({ draft, ctx, summary, writable, dispatch }: TabPro
   const [deleting, setDeleting] = useState<string | null>(null);
   const names = Object.keys(draft.tagOwners).sort();
   const undeclared = [...ctx.nodeTags.keys()].filter((t) => !(t in draft.tagOwners)).sort();
+  // Headscale's TailSQL joins the tailnet as tag:tailsql. Without that tag
+  // in tagOwners it logs "tailsql stopped" and serves nothing until the tag
+  // is added and headscale restarted.
+  const { data: config } = useHeadscaleConfig();
+  const tailsqlNeedsTag = useMemo(
+    () => !!config && configOn(parseConfigDoc(config.yaml), "tailsql.enabled") && !("tag:tailsql" in draft.tagOwners),
+    [config, draft.tagOwners],
+  );
 
   const ownerOptions = useMemo<SelectorOption[]>(
     () => [
@@ -317,6 +327,24 @@ export function TagOwnersTab({ draft, ctx, summary, writable, dispatch }: TabPro
           + Add tag
         </Button>
       </div>
+
+      {tailsqlNeedsTag && (
+        <div className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-200">
+          <p>
+            <span className="font-medium">Headscale runs TailSQL, which needs tag:tailsql here.</span> Without it headscale
+            serves no TailSQL. Add the tag (it needs no owners), restart headscale, then give access with a grant to
+            tag:tailsql that has the port tcp:80 and the TailSQL capability.
+          </p>
+          <button
+            type="button"
+            disabled={!writable}
+            onClick={() => dispatch({ type: "setEntry", section: "tagOwners", name: "tag:tailsql", members: [] })}
+            className="mt-1 underline decoration-dotted hover:text-amber-950 disabled:opacity-50 dark:hover:text-amber-100"
+          >
+            Add tag:tailsql
+          </button>
+        </div>
+      )}
 
       {undeclared.length > 0 && (
         <div className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-200">

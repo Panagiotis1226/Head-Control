@@ -42,6 +42,7 @@ type Input struct {
 
 	AutoApprovers       *AutoApprovers `json:"autoApprovers"`
 	RandomizeClientPort *bool          `json:"randomizeClientPort"`
+	DerpMap             *DerpMapInput  `json:"derpMap"`
 }
 
 // list returns the submitted elements of a list section (nil = untouched).
@@ -136,6 +137,11 @@ func SplitDst(dst string) (target, ports string, ok bool) {
 // groups exist, are the CIDRs allowed, ...) are left to headscale's own
 // policy check, which runs before every save.
 func Validate(in *Input) error {
+	if in.DerpMap != nil {
+		if err := validateDerpMap(in.DerpMap); err != nil {
+			return err
+		}
+	}
 	for k, members := range in.Groups {
 		p := "groups[" + k + "]"
 		if !groupKeyRe.MatchString(k) {

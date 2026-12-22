@@ -125,7 +125,9 @@ export function AclsBetaPage() {
       EXTRA_LISTS.some((l) => listChangeCount(summary.extras[l]) > 0) ||
       keyCount(summary.routes) > 0 ||
       summary.exitNodeChanged ||
-      summary.randomizeChanged,
+      summary.randomizeChanged ||
+      keyCount(summary.derpRegions) > 0 ||
+      summary.derpOmitChanged,
     groups: keyCount(summary.groups) > 0,
     tagOwners: keyCount(summary.tagOwners) > 0,
     hosts: keyCount(summary.hosts) > 0,
@@ -346,6 +348,7 @@ function describeSummary(s: ChangeSummary): string {
   const aa = keyCount(s.routes) + (s.exitNodeChanged ? 1 : 0);
   if (aa) parts.push(`${aa} auto-approver${aa === 1 ? "" : "s"}`);
   if (s.randomizeChanged) parts.push("options");
+  if (keyCount(s.derpRegions) + (s.derpOmitChanged ? 1 : 0)) parts.push("DERP map");
   return parts.join(" · ");
 }
 
@@ -405,6 +408,14 @@ function SummaryList({ summary }: { summary: ChangeSummary }) {
   ];
   if (aa.length) sections.push({ title: "Auto approvers", items: aa });
   if (summary.randomizeChanged) sections.push({ title: "Options", items: [line("~", "randomize client port", "rcp")] });
+  const dr = summary.derpRegions;
+  const derp = [
+    ...dr.added.map((x) => line("+", `region ${x}`, "a" + x)),
+    ...dr.changed.map((x) => line("~", `region ${x}`, "c" + x)),
+    ...dr.removed.map((x) => line("−", `region ${x}`, "r" + x)),
+    ...(summary.derpOmitChanged ? [line("~", "use only the policy's regions", "omit")] : []),
+  ];
+  if (derp.length) sections.push({ title: "DERP map", items: derp });
 
   return (
     <div className="space-y-3">

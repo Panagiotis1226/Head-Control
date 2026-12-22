@@ -56,6 +56,9 @@ type Model struct {
 
 	// RandomizeClientPort is nil when the key is absent.
 	RandomizeClientPort *bool
+
+	DerpMap    DerpMap
+	HasDerpMap bool
 }
 
 // AutoApprovers is the autoApprovers section: route prefixes and exit nodes
@@ -92,6 +95,12 @@ type Document struct {
 	keys map[string]string
 	// aaKeys maps "routes"/"exitNode" to their spelling inside autoApprovers.
 	aaKeys map[string]string
+	// dmKeys maps "regions"/"omitDefaultRegions" to their spelling inside
+	// derpMap. dmOther counts its other members (HomeParams), which are
+	// kept as they are; dmRegionsNull reports "Regions": null.
+	dmKeys        map[string]string
+	dmOther       int
+	dmRegionsNull bool
 }
 
 // KeyName returns the document's spelling of an editable section (the
@@ -121,7 +130,7 @@ func (e *UnsupportedError) Error() string {
 // Editable sections, in the order they are emitted for new documents.
 var editableSections = []string{
 	"groups", "tagOwners", "hosts", "acls",
-	"grants", "ssh", "nodeAttrs", "autoApprovers", "tests", "sshTests", "randomizeClientPort",
+	"grants", "ssh", "nodeAttrs", "autoApprovers", "tests", "sshTests", "randomizeClientPort", "derpMap",
 }
 
 // editableSection returns the canonical section a top-level key refers to
@@ -138,7 +147,7 @@ func editableSection(key string) string {
 // ParseDocument parses a policy document. Empty or comments-only input is a
 // fresh, empty policy.
 func ParseDocument(raw string) (*Document, error) {
-	d := &Document{keys: map[string]string{}, aaKeys: map[string]string{}}
+	d := &Document{keys: map[string]string{}, aaKeys: map[string]string{}, dmKeys: map[string]string{}}
 	if strings.TrimSpace(raw) == "" {
 		d.root, _ = hujson.Parse([]byte("{}"))
 		d.Fresh = true
@@ -276,6 +285,14 @@ func ParseDocument(raw string) (*Document, error) {
 			return nil, &UnsupportedError{Path: "randomizeClientPort", Msg: "must be true or false"}
 		}
 		d.Model.RandomizeClientPort = &b
+	}
+	if raw, ok := present(top, d.KeyName("derpMap")); ok && !isNull(raw) {
+		if err := d.decodeDerpMap(raw); err != nil {
+			return nil, err
+		}
+	}
+	if d.Model.DerpMap.Regions == nil {
+		d.Model.DerpMap.Regions = map[string]string{}
 	}
 	if d.Model.Groups == nil {
 		d.Model.Groups = map[string][]string{}

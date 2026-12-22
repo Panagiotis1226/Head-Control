@@ -9,6 +9,13 @@ import {
   validateGrantIp,
   sshCheckSourceIssue,
   validateTestTarget,
+  validateTestSource,
+  validateSshTestDst,
+  validateSshTestSource,
+  validateGrantApp,
+  addCapability,
+  isRange,
+  CAPABILITY_PRESETS,
   diffDraft,
   draftFromModel,
   draftReducer,
@@ -388,5 +395,148 @@ describe("section validators", () => {
   it("test targets need a port", () => {
     expect(validateTestTarget("tag:web:443")).toBeNull();
     expect(validateTestTarget("tag:web")?.level).toBe("error");
+  });
+});
+
+// Each expectation below is what a real headscale 0.30 answered to a dry run
+// of a policy with only that entry.
+describe("tests and sshTests, as headscale 0.30 takes them", () => {
+  const tctx: SelectorContext = { ...ctx, hosts: { db1: "10.0.0.5/32", net1: "10.0.0.0/24", six: "fd7a::5" } };
+  const level = (i: { level: string } | null) => i?.level ?? "ok";
+
+  it("knows one host from a range", () => {
+    expect(isRange("10.0.0.0/24")).toBe(true);
+    expect(isRange("10.0.0.5/32")).toBe(false);
+    expect(isRange("10.0.0.5")).toBe(false);
+    expect(isRange("fd7a::/48")).toBe(true);
+    expect(isRange("fd7a::5/128")).toBe(false);
+    expect(isRange("net1", tctx.hosts)).toBe(true);
+    expect(isRange("db1", tctx.hosts)).toBe(false);
+    expect(isRange("tag:web")).toBe(false);
+  });
+
+  it("test source: a user, group, tag, host or single address", () => {
+    for (const ok of ["alice@", "group:eng", "tag:web", "db1", "100.64.0.5", "100.64.0.5/32", "fd7a:115c:a1e0::5"]) {
+      expect([ok, level(validateTestSource(ok, tctx))]).toEqual([ok, "ok"]);
+    }
+    for (const bad of ["*", "autogroup:member", "autogroup:tagged", "100.64.0.0/24", "net1"]) {
+      expect([bad, level(validateTestSource(bad, tctx))]).toEqual([bad, "error"]);
+    }
+    // A user headscale does not know is refused too; the list here may be stale, so it is a warning.
+    expect(validateTestSource("nobody@", tctx)).toMatchObject({ level: "warn" });
+    expect(validateTestSource("nobody@", tctx)?.text).toMatch(/matches no user/);
+  });
+
+  it("test destination: one host and one port", () => {
+    for (const ok of ["tag:web:80", "*:80", "autogroup:member:80", "db1:5432", "100.64.0.9:22", "[fd7a:115c:a1e0::5]:22", "alice@:22"]) {
+      expect([ok, level(validateTestTarget(ok, tctx.hosts))]).toEqual([ok, "ok"]);
+    }
+    for (const bad of [
+      "tag:web", "tag:web:*", "tag:web:80-90", "tag:web:80,443", "100.64.0.0/24:80", "net1:22",
+      "autogroup:internet:443", "autogroup:self:22",
+    ]) {
+      expect([bad, level(validateTestTarget(bad, tctx.hosts))]).toEqual([bad, "error"]);
+    }
+  });
+
+  it("test destination: warns about a tag no machine has", () => {
+    // headscale: destination resolved to no IP addresses
+    expect(validateTestTarget("tag:db:5432", tctx.hosts, tctx.nodeTags)).toMatchObject({ level: "warn" });
+    expect(validateTestTarget("tag:web:443", tctx.hosts, tctx.nodeTags)).toBeNull();
+    expect(validateTestTarget("tag:db:5432", tctx.hosts)).toBeNull();
+  });
+
+  it("SSH test source: no range of addresses", () => {
+    for (const ok of ["alice@", "tag:web", "autogroup:member", "autogroup:tagged", "100.64.0.5"]) {
+      expect([ok, level(validateSshTestSource(ok, tctx))]).toEqual([ok, "ok"]);
+    }
+    for (const bad of ["100.64.0.0/24", "net1"]) {
+      expect([bad, level(validateSshTestSource(bad, tctx))]).toEqual([bad, "error"]);
+    }
+  });
+
+  it("SSH test destination: not autogroup:member, autogroup:internet or a range", () => {
+    for (const ok of ["tag:web", "db1", "100.64.0.1", "autogroup:tagged", "autogroup:self", "alice@", "group:eng"]) {
+      expect([ok, level(validateSshTestDst(ok, tctx))]).toEqual([ok, "ok"]);
+    }
+    for (const bad of ["autogroup:member", "autogroup:internet", "100.64.0.0/24", "net1"]) {
+      expect([bad, level(validateSshTestDst(bad, tctx))]).toEqual([bad, "error"]);
+    }
+  });
+});
+
+describe("grant capabilities", () => {
+  const errors = (app: unknown, dst = ["tag:web"], ip: string[] = []) =>
+    validateGrantApp(app, dst, ip).filter((i) => i.level === "error").length;
+
+  it("takes what headscale takes", () => {
+    for (const preset of CAPABILITY_PRESETS) expect([preset.name, errors({ [preset.name]: preset.value })]).toEqual([preset.name, 0]);
+    expect(errors({ "example.com/cap/thing": [{ a: 1 }] })).toBe(0);
+    expect(errors({ "tailscale.com/cap/webui": [{}], "tailscale.com/cap/kubernetes": [], "tailscale.com/cap/tsidp": [{}] })).toBe(0);
+  });
+
+  it("holds back what headscale refuses", () => {
+    expect(errors({ "tailscale.com/cap/nonsense": [{}] })).toBe(1);
+    expect(errors({ "https://example.com/cap/x": [{}] })).toBe(1);
+    expect(errors({ "example.com/cap/x": "yes" })).toBe(1);
+    expect(errors({ "tailscale.com/cap/drive": { shares: ["*"] } })).toBe(1);
+  });
+
+  it("says what TailSQL still needs", () => {
+    const app = { "tailscale.com/cap/tailsql": [{ src: ["headscale"] }] };
+    expect(validateGrantApp(app, ["tag:web"], [])).toHaveLength(2);
+    expect(validateGrantApp(app, ["tag:tailsql"], [])).toHaveLength(1);
+    expect(validateGrantApp(app, ["tag:tailsql"], ["tcp:80"])).toEqual([]);
+    expect(validateGrantApp(app, ["tag:tailsql"], ["*"])).toEqual([]);
+  });
+
+  it("adds a capability to the JSON without touching what is there", () => {
+    const drive = CAPABILITY_PRESETS[0];
+    expect(JSON.parse(addCapability("", drive.name, drive.value))).toEqual({ [drive.name]: drive.value });
+    const both = addCapability('{"example.com/cap/x": [1]}', drive.name, drive.value);
+    expect(Object.keys(JSON.parse(both))).toEqual(["example.com/cap/x", drive.name]);
+    // Already there: kept as the admin wrote it. Not an object: left alone.
+    const mine = `{"${drive.name}": [{"shares": ["docs"], "access": "ro"}]}`;
+    expect(addCapability(mine, drive.name, drive.value)).toBe(mine);
+    expect(addCapability("{not json", drive.name, drive.value)).toBe("{not json");
+    expect(addCapability("[]", drive.name, drive.value)).toBe("[]");
+  });
+});
+
+describe("derpMap in the draft", () => {
+  const region = { RegionID: 900, RegionCode: "fra", Nodes: [{ Name: "900a", RegionID: 900, HostName: "d.example.com" }] };
+  const withDerp: PolicyModel = { ...server, derpMap: { omitDefaultRegions: false, regions: { "1": null, "900": region } } };
+
+  it("loads, and tolerates a server without it", () => {
+    expect(draftFromModel(withDerp).derpMap).toEqual(withDerp.derpMap);
+    expect(draftFromModel(server).derpMap).toEqual({ omitDefaultRegions: false, regions: {} });
+    expect(diffDraft(withDerp, draftFromModel(withDerp)).count).toBe(0);
+  });
+
+  it("counts added, changed and removed regions and the switch", () => {
+    let d = draftFromModel(withDerp);
+    d = draftReducer(d, { type: "setDerpRegion", id: "901", region: { ...region, RegionID: 901 } });
+    d = draftReducer(d, { type: "setDerpRegion", id: "900", region: { ...region, RegionCode: "ffm" } });
+    d = draftReducer(d, { type: "deleteDerpRegion", id: "1" });
+    d = draftReducer(d, { type: "setDerpOmit", value: true });
+    const s = diffDraft(withDerp, d);
+    expect(s.derpRegions).toEqual({ added: ["901"], removed: ["1"], changed: ["900"] });
+    expect(s.derpOmitChanged).toBe(true);
+    expect(s.count).toBe(4);
+    expect(toSaveBody(d).derpMap).toEqual({ omitDefaultRegions: true, regions: { "900": { ...region, RegionCode: "ffm" }, "901": { ...region, RegionID: 901 } } });
+  });
+
+  it("moves a region to a new ID", () => {
+    const d = draftReducer(draftFromModel(withDerp), { type: "setDerpRegion", id: "905", region: { ...region, RegionID: 905 }, from: "900" });
+    expect(Object.keys(d.derpMap.regions).sort()).toEqual(["1", "905"]);
+  });
+
+  it("keeps the user's regions when the server moved on", () => {
+    let d = draftFromModel(withDerp);
+    d = draftReducer(d, { type: "setDerpRegion", id: "901", region: { ...region, RegionID: 901 } });
+    const newer: PolicyModel = { ...withDerp, hash: "h2", derpMap: { omitDefaultRegions: true, regions: { "1": null, "2": null, "900": region } } };
+    const rebased = rebaseDraft(d, newer, diffDraft(withDerp, d));
+    expect(Object.keys(rebased.derpMap.regions).sort()).toEqual(["1", "2", "900", "901"]);
+    expect(rebased.derpMap.omitDefaultRegions).toBe(true);
   });
 });

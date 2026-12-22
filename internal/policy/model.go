@@ -43,7 +43,10 @@ type ModelState struct {
 	SSHTests            []json.RawMessage      `json:"sshTests"`
 	AutoApprovers       aclmodel.AutoApprovers `json:"autoApprovers"`
 	RandomizeClientPort bool                   `json:"randomizeClientPort"`
-	OtherSections       []string               `json:"otherSections"`
+	// DerpMap is the derpMap section; a region that is null is one the
+	// policy removes from the DERP map.
+	DerpMap       aclmodel.DerpMapInput `json:"derpMap"`
+	OtherSections []string              `json:"otherSections"`
 }
 
 // ModelInput is the editor's save request.
@@ -143,8 +146,19 @@ func (m *Manager) modelState(st *State, doc *aclmodel.Document) *ModelState {
 		SSHTests:            rawList(doc.Model.Lists["sshTests"]),
 		AutoApprovers:       doc.Model.AutoApprovers,
 		RandomizeClientPort: doc.Model.RandomizeClientPort != nil && *doc.Model.RandomizeClientPort,
+		DerpMap:             derpMapView(doc.Model.DerpMap),
 		OtherSections:       doc.Other,
 	}
+}
+
+// derpMapView returns the derpMap section in the form the editor reads and
+// sends back.
+func derpMapView(m aclmodel.DerpMap) aclmodel.DerpMapInput {
+	out := aclmodel.DerpMapInput{OmitDefaultRegions: m.OmitDefaultRegions, Regions: map[string]json.RawMessage{}}
+	for id, region := range m.Regions {
+		out.Regions[id] = json.RawMessage(region)
+	}
+	return out
 }
 
 // SaveModel validates the input, patches the served policy document

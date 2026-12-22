@@ -1,6 +1,7 @@
 // The rest of the policy, shown under the ACL rules as collapsible sections
 // (no extra tabs, so the page stays usable on a phone): grants, SSH, node
-// attributes, auto-approvers, tests, SSH tests and network-wide options.
+// attributes, auto-approvers, tests, SSH tests, the DERP map and
+// network-wide options.
 // Entries are edited as forms; anything a form does not know about (newer
 // fields, "#" notes) is carried over untouched.
 
@@ -8,8 +9,20 @@ import { useMemo, useState, type Dispatch, type ReactNode } from "react";
 import type { PolicyElement } from "../../api/types";
 import { ConfirmDialog } from "../../components/common";
 import { Badge, Button, Field, Input, Modal, Select, cn } from "../../components/ui";
+import {
+  emptyNode,
+  formToRegion,
+  regionHosts,
+  regionToForm,
+  splitRegions,
+  validateDerpMap,
+  validateRegionForm,
+  validateRemovedId,
+  type DerpNodeForm,
+} from "./derp";
 import { SelectorChip, SelectorPicker } from "./inputs";
 import {
+  CAPABILITY_PRESETS,
   EXTRA_LABELS,
   GRANT_IP_SUGGESTIONS,
   NODEATTR_AUTOGROUPS,
@@ -17,24 +30,31 @@ import {
   PROTOCOLS,
   SSH_DST_AUTOGROUPS,
   SSH_SRC_AUTOGROUPS,
+  SSH_TEST_DST_AUTOGROUPS,
   sshCheckSourceIssue,
   SSH_USER_SUGGESTIONS,
+  addCapability,
   buildOptions,
   extraNoun,
   extraStatus,
   getField,
   getList,
   getString,
+  isRange,
   listChangeCount,
   restrictOptions,
   restrictedSelector,
   setField,
   validateCheckPeriod,
+  validateGrantApp,
   validateGrantIp,
   validatePlain,
   validateRoutePrefix,
   validateSelector,
+  validateSshTestDst,
+  validateSshTestSource,
   validateSshUser,
+  validateTestSource,
   validateTestTarget,
   type ChangeSummary,
   type Draft,
@@ -58,6 +78,9 @@ export function PolicySections(props: SectionsProps) {
   const { draft, summary } = props;
   const aaCount = Object.keys(draft.autoApprovers.routes).length + (draft.autoApprovers.exitNode.length ? 1 : 0);
   const aaDirty = summary.routes.added.length + summary.routes.removed.length + summary.routes.changed.length > 0 || summary.exitNodeChanged;
+  const derpCount = Object.keys(draft.derpMap.regions).length + (draft.derpMap.omitDefaultRegions ? 1 : 0);
+  const derpDirty =
+    summary.derpRegions.added.length + summary.derpRegions.removed.length + summary.derpRegions.changed.length > 0 || summary.derpOmitChanged;
   return (
     <div className="mt-8 space-y-3">
       <h2 className="text-sm font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">More policy sections</h2>
@@ -104,6 +127,14 @@ export function PolicySections(props: SectionsProps) {
         render={(v) => <SshTestCard v={v} hosts={draft.hosts} />}
         Editor={SshTestEditor}
       />
+      <Section
+        title="DERP map"
+        count={derpCount}
+        dirty={derpDirty}
+        hint="Relay regions this policy adds to, or removes from, the DERP map headscale builds from its configuration. Connected machines get a change as soon as the policy is saved."
+      >
+        <DerpMap {...props} />
+      </Section>
       <Section title="Options" count={draft.randomizeClientPort ? 1 : 0} dirty={summary.randomizeChanged} hint="Network-wide settings.">
         <label className="flex items-center justify-between gap-3 text-sm">
           <span>
@@ -523,9 +554,12 @@ function GrantEditor({ initial, ctx, onSave, onClose }: EditorProps) {
       issues.push({ level: "error", text: 'app must be a JSON object such as {"tailscale.com/cap/drive": [{"shares": ["*"], "access": "rw"}]}' });
     }
   }
+  // An app object without capabilities is no app: headscale says "ip and app can not both be empty".
+  const hasApp = !!appValue && typeof appValue === "object" && Object.keys(appValue).length > 0;
   if (src.length === 0) issues.push({ level: "error", text: "at least one source is required" });
   if (dst.length === 0) issues.push({ level: "error", text: "at least one destination is required" });
-  if (ip.length === 0 && !app.trim()) issues.push({ level: "error", text: "a grant needs ip ports, an app capability, or both" });
+  if (ip.length === 0 && !hasApp) issues.push({ level: "error", text: "a grant needs ip ports, an app capability, or both" });
+  issues.push(...validateGrantApp(appValue, dst, ip));
   issues.push(...pickerIssues(src, (s) => validateSelector(s, "src", ctx)));
   issues.push(...pickerIssues(dst, (s) => validateSelector(s, "dst", ctx)));
   issues.push(...pickerIssues(ip, validateGrantIp));
@@ -535,7 +569,7 @@ function GrantEditor({ initial, ctx, onSave, onClose }: EditorProps) {
     v = setField(v, "dst", dst);
     v = setField(v, "ip", ip);
     v = setField(v, "via", via);
-    v = setField(v, "app", app.trim() ? appValue : undefined);
+    v = setField(v, "app", hasApp ? appValue : undefined);
     onSave(v);
   };
 
@@ -560,16 +594,42 @@ function GrantEditor({ initial, ctx, onSave, onClose }: EditorProps) {
           placeholder="tag:exit-eu"
         />
       </Field>
-      <Field label="App capabilities (optional, JSON)" hint="Passed to clients as-is, e.g. Taildrive shares.">
+      {/* Not a Field: that is a <label>, and a click in a label presses the first button inside it. */}
+      <div className="[&>*+*]:mt-1">
+        <p className="text-sm font-medium text-slate-700 dark:text-slate-200">App capabilities (optional, JSON)</p>
+        <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
+          Add:
+          {CAPABILITY_PRESETS.map((c) => (
+            <Button
+              key={c.name}
+              className="px-2 py-0.5 text-xs"
+              title={c.hint}
+              disabled={addCapability(app, c.name, c.value) === app}
+              onClick={() => setApp(addCapability(app, c.name, c.value))}
+            >
+              {c.label}
+            </Button>
+          ))}
+        </div>
         <textarea
           value={app}
           onChange={(e) => setApp(e.target.value)}
           rows={5}
           spellCheck={false}
           placeholder={'{"tailscale.com/cap/drive": [{"shares": ["*"], "access": "rw"}]}'}
+          aria-label="App capabilities, as JSON"
           className="w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-hidden focus:ring-1 focus:ring-indigo-500 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-100"
         />
-      </Field>
+        {CAPABILITY_PRESETS.filter((c) => hasApp && c.name in (appValue as object)).map((c) => (
+          <p key={c.name} className="text-xs text-slate-500 dark:text-slate-400">
+            <span className="font-medium">{c.label}:</span> {c.hint}
+          </p>
+        ))}
+        <p className="text-xs text-slate-500 dark:text-slate-400">
+          Passed to clients as it is. Any other capability can be typed: a name like example.com/cap/thing with a list as
+          its value.
+        </p>
+      </div>
     </EditorShell>
   );
 }
@@ -680,13 +740,18 @@ function TestEditor({ initial, ctx, onSave, onClose }: EditorProps) {
   const [proto, setProto] = useState(getString(base, "proto"));
   const [accept, setAccept] = useState(getList(base, "accept"));
   const [deny, setDeny] = useState(getList(base, "deny"));
-  const srcOptions = useMemo(() => buildOptions(ctx, "src").filter((o) => o.kind !== "wildcard"), [ctx]);
-  const srcCheck = (s: string) => validateSelector(s, "src", ctx);
+  // What headscale takes as a test source: no "*", no autogroup, no range.
+  const srcOptions = useMemo(
+    () => buildOptions(ctx, "src").filter((o) => o.kind !== "wildcard" && o.kind !== "autogroup" && !isRange(o.value, ctx.hosts)),
+    [ctx],
+  );
+  const srcCheck = (s: string) => validateTestSource(s, ctx);
+  const targetCheck = (s: string) => validateTestTarget(s, ctx.hosts, ctx.nodeTags);
 
   const issues: Issue[] = [];
   if (src.length !== 1) issues.push({ level: "error", text: "a test has exactly one source" });
   if (accept.length + deny.length === 0) issues.push({ level: "error", text: "list at least one destination that must be reachable or blocked" });
-  issues.push(...pickerIssues(src, srcCheck), ...pickerIssues([...accept, ...deny], validateTestTarget));
+  issues.push(...pickerIssues(src, srcCheck), ...pickerIssues([...accept, ...deny], targetCheck));
 
   const save = () => {
     let v = setField(base, "src", src[0]);
@@ -699,7 +764,7 @@ function TestEditor({ initial, ctx, onSave, onClose }: EditorProps) {
   return (
     <EditorShell title={initial ? "Edit test" : "New test"} issues={issues} initial={initial} onClose={onClose} onSave={save}>
       <div className="grid gap-3 sm:grid-cols-[1fr_12rem]">
-        <Field label="Source" hint="One user, group, tag, host or IP.">
+        <Field label="Source" hint="One user, group, tag, host or single address — not *, an autogroup or a range.">
           <SelectorPicker value={src} onChange={(v) => setSrc(v.slice(-1))} options={srcOptions} validate={srcCheck} hosts={ctx.hosts} placeholder="alice@" />
         </Field>
         <Field label="Protocol">
@@ -712,11 +777,11 @@ function TestEditor({ initial, ctx, onSave, onClose }: EditorProps) {
           </Select>
         </Field>
       </div>
-      <Field label="Must reach" hint="target:port, e.g. tag:web:443 or 10.0.0.5:22.">
-        <SelectorPicker value={accept} onChange={setAccept} options={[]} validate={validateTestTarget} freeText placeholder="tag:web:443" />
+      <Field label="Must reach" hint="One host and one port each, e.g. tag:web:443 or 10.0.0.5:22.">
+        <SelectorPicker value={accept} onChange={setAccept} options={[]} validate={targetCheck} freeText placeholder="tag:web:443" />
       </Field>
       <Field label="Must be blocked">
-        <SelectorPicker value={deny} onChange={setDeny} options={[]} validate={validateTestTarget} freeText placeholder="tag:db:5432" />
+        <SelectorPicker value={deny} onChange={setDeny} options={[]} validate={targetCheck} freeText placeholder="tag:db:5432" />
       </Field>
     </EditorShell>
   );
@@ -729,14 +794,17 @@ function SshTestEditor({ initial, ctx, onSave, onClose }: EditorProps) {
   const [accept, setAccept] = useState(getList(base, "accept"));
   const [check, setCheck] = useState(getList(base, "check"));
   const [deny, setDeny] = useState(getList(base, "deny"));
-  const srcOptions = useMemo(() => buildOptions(ctx, "src").filter((o) => o.kind !== "wildcard" && o.kind !== "autogroup"), [ctx]);
-  const dstOptions = useMemo(
-    () => restrictOptions([...buildOptions(ctx, "dst"), { value: "autogroup:self", kind: "autogroup", hint: "" }], ["tag", "host"], SSH_DST_AUTOGROUPS)
-      .filter((o, i, all) => all.findIndex((x) => x.value === o.value) === i),
+  const srcOptions = useMemo(
+    () => buildOptions(ctx, "src").filter((o) => o.kind !== "wildcard" && o.kind !== "autogroup" && !isRange(o.value, ctx.hosts)),
     [ctx],
   );
-  const srcCheck = (s: string) => validateSelector(s, "src", ctx);
-  const dstCheck = (s: string) => restrictedSelector(s, "dst", ctx, ["tag", "host"], SSH_DST_AUTOGROUPS);
+  const dstOptions = useMemo(
+    () => restrictOptions([...buildOptions(ctx, "dst"), { value: "autogroup:self", kind: "autogroup", hint: "" }], ["tag", "host"], SSH_TEST_DST_AUTOGROUPS)
+      .filter((o, i, all) => all.findIndex((x) => x.value === o.value) === i && !isRange(o.value, ctx.hosts)),
+    [ctx],
+  );
+  const srcCheck = (s: string) => validateSshTestSource(s, ctx);
+  const dstCheck = (s: string) => validateSshTestDst(s, ctx);
 
   const issues: Issue[] = [];
   if (src.length !== 1) issues.push({ level: "error", text: "an SSH test has exactly one source" });
@@ -761,7 +829,7 @@ function SshTestEditor({ initial, ctx, onSave, onClose }: EditorProps) {
       <Field label="Source" hint="One user, group, tag, host or IP.">
         <SelectorPicker value={src} onChange={(v) => setSrc(v.slice(-1))} options={srcOptions} validate={srcCheck} hosts={ctx.hosts} placeholder="alice@" />
       </Field>
-      <Field label="Destinations" hint="Tags, hosts or SSH autogroups, without ports.">
+      <Field label="Destinations" hint="Tags, hosts, single addresses, autogroup:tagged or autogroup:self — without ports, and not autogroup:member or a range.">
         <SelectorPicker value={dst} onChange={setDst} options={dstOptions} validate={dstCheck} hosts={ctx.hosts} placeholder="tag:server" />
       </Field>
       <Field label="May log in as">{users(accept, setAccept, "root, ubuntu …")}</Field>
@@ -877,6 +945,220 @@ function ApproverEditor({
           <Button onClick={onClose}>Cancel</Button>
           <Button variant="primary" disabled={blocked} onClick={() => onSave(prefix.trim(), owners)}>
             Save
+          </Button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+// ---- DERP map ----
+
+function DerpMap({ draft, writable, dispatch }: SectionsProps) {
+  const [editing, setEditing] = useState<{ id: string } | "new" | null>(null);
+  const [removeId, setRemoveId] = useState("");
+  const { added, removed } = splitRegions(draft.derpMap);
+  const ids = Object.keys(draft.derpMap.regions);
+  const removeIssue = removeId.trim() ? validateRemovedId(removeId, ids) : null;
+
+  return (
+    <div className="space-y-3">
+      <div className="flex items-center justify-between">
+        <span className="text-xs font-medium uppercase tracking-wide text-slate-500">Regions added by the policy</span>
+        <Button variant="ghost" disabled={!writable} onClick={() => setEditing("new")}>
+          + Add region
+        </Button>
+      </div>
+      {added.length === 0 ? (
+        <p className="text-sm text-slate-400">The policy adds no region.</p>
+      ) : (
+        <ul className="divide-y divide-slate-100 dark:divide-slate-800">
+          {added.map(([id, region]) => (
+            <li key={id} className="flex flex-wrap items-center gap-2 py-1.5">
+              <span className="font-mono text-sm">{id}</span>
+              <span className="text-sm text-slate-700 dark:text-slate-200">
+                {[getString(region, "RegionCode"), getString(region, "RegionName")].filter(Boolean).join(" · ") || "unnamed"}
+              </span>
+              <span className="min-w-0 flex-1 truncate font-mono text-xs text-slate-500">{regionHosts(region).join(", ")}</span>
+              <Button variant="ghost" disabled={!writable} onClick={() => setEditing({ id })}>
+                Edit
+              </Button>
+              <Button
+                variant="ghost"
+                disabled={!writable}
+                title="Delete"
+                className="text-red-600 dark:text-red-400"
+                onClick={() => dispatch({ type: "deleteDerpRegion", id })}
+              >
+                ✕
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      <div className="border-t border-slate-100 pt-2 dark:border-slate-800">
+        <span className="text-xs font-medium uppercase tracking-wide text-slate-500">Configured regions the policy removes</span>
+        <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+          {removed.length === 0 && <span className="text-sm text-slate-400">None.</span>}
+          {removed.map((id) => (
+            <Badge key={id} tone="red">
+              region {id}
+              {writable && (
+                <button className="ml-1 opacity-70 hover:opacity-100" aria-label={`Keep region ${id}`} onClick={() => dispatch({ type: "deleteDerpRegion", id })}>
+                  ✕
+                </button>
+              )}
+            </Badge>
+          ))}
+        </div>
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          <span className="w-40">
+            <Input
+              value={removeId}
+              onChange={(e) => setRemoveId(e.target.value)}
+              placeholder="Region ID, e.g. 1"
+              aria-label="ID of a region to remove"
+              className="font-mono"
+              disabled={!writable}
+            />
+          </span>
+          <Button
+            disabled={!writable || !removeId.trim() || !!removeIssue}
+            onClick={() => {
+              dispatch({ type: "setDerpRegion", id: removeId.trim(), region: null });
+              setRemoveId("");
+            }}
+          >
+            Remove region
+          </Button>
+          {removeIssue && <span className="text-xs text-red-600 dark:text-red-400">{removeIssue.text}</span>}
+        </div>
+        <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+          Any region from headscale's configuration can be removed by its ID: Tailscale's (1 is New York, 2 San Francisco, …) or
+          the embedded server's.
+        </p>
+      </div>
+
+      <label className="flex items-center justify-between gap-3 border-t border-slate-100 pt-2 text-sm dark:border-slate-800">
+        <span>
+          <span className="font-medium">Use only the regions added here</span>
+          <span className="block text-xs text-slate-500 dark:text-slate-400">
+            Leaves out every region from headscale's configuration, the embedded DERP server's too (OmitDefaultRegions).
+          </span>
+        </span>
+        <Switch
+          checked={draft.derpMap.omitDefaultRegions}
+          disabled={!writable}
+          onChange={(value) => dispatch({ type: "setDerpOmit", value })}
+          label="Use only the regions added here"
+        />
+      </label>
+      <Issues issues={validateDerpMap(draft.derpMap)} />
+
+      {editing && (
+        <RegionEditor
+          id={editing === "new" ? "" : editing.id}
+          region={editing === "new" ? null : draft.derpMap.regions[editing.id]}
+          taken={ids.filter((id) => editing === "new" || id !== editing.id)}
+          onClose={() => setEditing(null)}
+          onSave={(id, region) => {
+            dispatch({ type: "setDerpRegion", id, region, from: editing === "new" ? undefined : editing.id });
+            setEditing(null);
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+function RegionEditor({
+  id,
+  region,
+  taken,
+  onSave,
+  onClose,
+}: {
+  id: string;
+  region: PolicyElement | null;
+  taken: string[];
+  onSave: (id: string, region: PolicyElement) => void;
+  onClose: () => void;
+}) {
+  const [form, setForm] = useState(() => regionToForm(id, region));
+  const issues = validateRegionForm(form, taken);
+  const blocked = issues.some((i) => i.level === "error");
+  const setNode = (i: number, patch: Partial<DerpNodeForm>) =>
+    setForm((f) => ({ ...f, nodes: f.nodes.map((n, j) => (j === i ? { ...n, ...patch } : n)) }));
+  const small = "font-mono text-xs";
+
+  return (
+    <Modal title={region ? `Edit region ${id}` : "New DERP region"} onClose={onClose} wide>
+      <div className="space-y-4">
+        <div className="grid gap-3 sm:grid-cols-[8rem_10rem_1fr]">
+          <Field label="Region ID" hint="900 to 999.">
+            <Input value={form.id} onChange={(e) => setForm({ ...form, id: e.target.value })} placeholder="900" className="font-mono" autoFocus={!region} />
+          </Field>
+          <Field label="Code" hint="Short, e.g. fra.">
+            <Input value={form.code} onChange={(e) => setForm({ ...form, code: e.target.value })} placeholder="fra" className="font-mono" />
+          </Field>
+          <Field label="Name">
+            <Input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="Frankfurt" />
+          </Field>
+        </div>
+
+        <div className="space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-sm font-medium text-slate-700 dark:text-slate-200">DERP servers in this region</span>
+            <Button variant="ghost" onClick={() => setForm({ ...form, nodes: [...form.nodes, emptyNode()] })}>
+              + Add server
+            </Button>
+          </div>
+          {form.nodes.map((n, i) => (
+            <div key={i} className="space-y-2 rounded-md border border-slate-200 p-3 dark:border-slate-700">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-medium uppercase tracking-wide text-slate-500">Server {i + 1}</span>
+                <Button
+                  variant="ghost"
+                  className="px-2 py-0.5 text-xs text-red-600 dark:text-red-400"
+                  onClick={() => setForm({ ...form, nodes: form.nodes.filter((_, j) => j !== i) })}
+                >
+                  Remove
+                </Button>
+              </div>
+              <div className="grid gap-2 sm:grid-cols-2">
+                <Field label="Host name" hint="Where clients reach it over HTTPS.">
+                  <Input value={n.hostName} onChange={(e) => setNode(i, { hostName: e.target.value })} placeholder="derp.example.com" className={small} />
+                </Field>
+                <Field label="Name (optional)" hint="Filled in when left empty.">
+                  <Input value={n.name} onChange={(e) => setNode(i, { name: e.target.value })} placeholder={`${form.id.trim() || "900"}${String.fromCharCode(97 + (i % 26))}`} className={small} />
+                </Field>
+                <Field label="IPv4 (optional)" hint="Skips the DNS lookup.">
+                  <Input value={n.ipv4} onChange={(e) => setNode(i, { ipv4: e.target.value })} placeholder="203.0.113.5" className={small} />
+                </Field>
+                <Field label="IPv6 (optional)">
+                  <Input value={n.ipv6} onChange={(e) => setNode(i, { ipv6: e.target.value })} placeholder="2001:db8::5" className={small} />
+                </Field>
+                <Field label="DERP port (optional)" hint="443 when empty.">
+                  <Input value={n.derpPort} onChange={(e) => setNode(i, { derpPort: e.target.value })} placeholder="443" className={small} />
+                </Field>
+                <Field label="STUN port (optional)" hint="3478 when empty; -1 for none.">
+                  <Input value={n.stunPort} onChange={(e) => setNode(i, { stunPort: e.target.value })} placeholder="3478" className={small} />
+                </Field>
+              </div>
+              <label className="flex cursor-pointer items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
+                <input type="checkbox" checked={n.stunOnly} onChange={(e) => setNode(i, { stunOnly: e.target.checked })} />
+                STUN only — never relay through this server
+              </label>
+            </div>
+          ))}
+        </div>
+
+        <Issues issues={issues} />
+        <div className="flex justify-end gap-2">
+          <Button onClick={onClose}>Cancel</Button>
+          <Button variant="primary" disabled={blocked} onClick={() => onSave(String(Number(form.id.trim())), formToRegion(form))}>
+            {region ? "Update" : "Add"}
           </Button>
         </div>
       </div>

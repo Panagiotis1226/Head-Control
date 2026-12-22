@@ -329,6 +329,15 @@ export interface PolicyAutoApprovers {
   exitNode: string[];
 }
 
+/**
+ * The derpMap section: changes to the DERP map headscale builds from its
+ * configuration. A region that is null is removed; any other is added.
+ */
+export interface PolicyDerpMap {
+  omitDefaultRegions: boolean;
+  regions: Record<string, PolicyElement | null>;
+}
+
 export interface PolicyModel {
   hash: string;
   mode: PolicyState["mode"];
@@ -346,6 +355,7 @@ export interface PolicyModel {
   sshTests: PolicyElement[];
   autoApprovers: PolicyAutoApprovers;
   randomizeClientPort: boolean;
+  derpMap?: PolicyDerpMap;
   otherSections: string[];
 }
 
@@ -373,6 +383,7 @@ export interface PolicyModelSave {
   sshTests: PolicyElement[];
   autoApprovers: PolicyAutoApprovers;
   randomizeClientPort: boolean;
+  derpMap: PolicyDerpMap;
 }
 
 export interface PolicyModelSaveResult extends PolicySaveResult {

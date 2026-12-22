@@ -2,7 +2,7 @@
 // suggestion building, the client-side draft (reducer), the draft-vs-server
 // change summary, and the 409 rebase. No React in here so it is unit-testable.
 
-import type { PolicyAutoApprovers, PolicyElement, PolicyModel, PolicyModelRule, PolicyModelSave } from "../../api/types";
+import type { PolicyAutoApprovers, PolicyDerpMap, PolicyElement, PolicyModel, PolicyModelRule, PolicyModelSave } from "../../api/types";
 
 // ---- selectors ----
 
@@ -350,6 +350,7 @@ export interface Draft {
   extras: Record<ExtraList, ExtraItem[]>;
   autoApprovers: PolicyAutoApprovers;
   randomizeClientPort: boolean;
+  derpMap: PolicyDerpMap;
 }
 
 export type ListSection = "groups" | "tagOwners";
@@ -372,7 +373,10 @@ export type DraftAction =
   | { type: "setRoute"; prefix: string; owners: string[]; from?: string } // from = old prefix when renaming
   | { type: "deleteRoute"; prefix: string }
   | { type: "setExitNode"; owners: string[] }
-  | { type: "setRandomize"; value: boolean };
+  | { type: "setRandomize"; value: boolean }
+  | { type: "setDerpRegion"; id: string; region: PolicyElement | null; from?: string } // null = remove the region from the DERP map; from = old ID when it changed
+  | { type: "deleteDerpRegion"; id: string }
+  | { type: "setDerpOmit"; value: boolean };
 
 export function newKey(): string {
   if (typeof crypto !== "undefined" && "randomUUID" in crypto) return crypto.randomUUID();
@@ -391,6 +395,7 @@ export const emptyDraft: Draft = {
   extras: emptyExtras(),
   autoApprovers: { routes: {}, exitNode: [] },
   randomizeClientPort: false,
+  derpMap: { omitDefaultRegions: false, regions: {} },
 };
 
 /** The model's elements for one list section (tolerates older servers without it). */
@@ -400,6 +405,11 @@ export function modelList(m: PolicyModel, list: ExtraList): PolicyElement[] {
 
 function modelAutoApprovers(m: PolicyModel): PolicyAutoApprovers {
   return { routes: cloneLists(m.autoApprovers?.routes ?? {}), exitNode: [...(m.autoApprovers?.exitNode ?? [])] };
+}
+
+/** The model's derpMap (tolerates older servers without it). */
+function modelDerpMap(m: PolicyModel): PolicyDerpMap {
+  return { omitDefaultRegions: !!m.derpMap?.omitDefaultRegions, regions: cloneJson(m.derpMap?.regions ?? {}) };
 }
 
 export function draftFromModel(m: PolicyModel): Draft {
@@ -425,6 +435,7 @@ export function draftFromModel(m: PolicyModel): Draft {
     ) as Record<ExtraList, ExtraItem[]>,
     autoApprovers: modelAutoApprovers(m),
     randomizeClientPort: !!m.randomizeClientPort,
+    derpMap: modelDerpMap(m),
   };
 }
 
@@ -606,6 +617,19 @@ export function draftReducer(d: Draft, a: DraftAction): Draft {
       return { ...d, autoApprovers: { ...d.autoApprovers, exitNode: [...a.owners] } };
     case "setRandomize":
       return { ...d, randomizeClientPort: a.value };
+    case "setDerpRegion": {
+      const regions = { ...d.derpMap.regions };
+      if (a.from && a.from !== a.id) delete regions[a.from];
+      regions[a.id] = a.region;
+      return { ...d, derpMap: { ...d.derpMap, regions } };
+    }
+    case "deleteDerpRegion": {
+      const regions = { ...d.derpMap.regions };
+      delete regions[a.id];
+      return { ...d, derpMap: { ...d.derpMap, regions } };
+    }
+    case "setDerpOmit":
+      return { ...d, derpMap: { ...d.derpMap, omitDefaultRegions: a.value } };
   }
 }
 
@@ -630,6 +654,8 @@ export interface ChangeSummary {
   routes: KeyChanges;
   exitNodeChanged: boolean;
   randomizeChanged: boolean;
+  derpRegions: KeyChanges;
+  derpOmitChanged: boolean;
   count: number;
 }
 
@@ -650,6 +676,8 @@ export function emptySummary(): ChangeSummary {
     routes: none(),
     exitNodeChanged: false,
     randomizeChanged: false,
+    derpRegions: none(),
+    derpOmitChanged: false,
     count: 0,
   };
 }
@@ -726,13 +754,17 @@ export function diffDraft(server: PolicyModel, d: Draft): ChangeSummary {
   const routes = diffKeys(serverAA.routes, d.autoApprovers.routes, sameList);
   const exitNodeChanged = !sameList(serverAA.exitNode, d.autoApprovers.exitNode);
   const randomizeChanged = !!server.randomizeClientPort !== d.randomizeClientPort;
+  const serverDerp = modelDerpMap(server);
+  const derpRegions = diffKeys(serverDerp.regions, d.derpMap.regions, (a, b) => canonical(a) === canonical(b));
+  const derpOmitChanged = serverDerp.omitDefaultRegions !== d.derpMap.omitDefaultRegions;
   const count =
     rules.added.length + rules.removed.length + rules.changed.length +
-    [groups, tagOwners, hosts, routes].reduce((n, k) => n + k.added.length + k.removed.length + k.changed.length, 0) +
+    [groups, tagOwners, hosts, routes, derpRegions].reduce((n, k) => n + k.added.length + k.removed.length + k.changed.length, 0) +
     EXTRA_LISTS.reduce((n, l) => n + listChangeCount(extras[l]), 0) +
     (exitNodeChanged ? 1 : 0) +
-    (randomizeChanged ? 1 : 0);
-  return { rules, groups, tagOwners, hosts, extras, routes, exitNodeChanged, randomizeChanged, count };
+    (randomizeChanged ? 1 : 0) +
+    (derpOmitChanged ? 1 : 0);
+  return { rules, groups, tagOwners, hosts, extras, routes, exitNodeChanged, randomizeChanged, derpRegions, derpOmitChanged, count };
 }
 
 /**
@@ -814,6 +846,10 @@ export function rebaseDraft(d: Draft, server: PolicyModel, summary: ChangeSummar
       exitNode: summary.exitNodeChanged ? [...d.autoApprovers.exitNode] : fresh.autoApprovers.exitNode,
     },
     randomizeClientPort: summary.randomizeChanged ? d.randomizeClientPort : fresh.randomizeClientPort,
+    derpMap: {
+      omitDefaultRegions: summary.derpOmitChanged ? d.derpMap.omitDefaultRegions : fresh.derpMap.omitDefaultRegions,
+      regions: mergeKeys("hosts", fresh.derpMap.regions, d.derpMap.regions, summary.derpRegions),
+    },
   };
 }
 
@@ -891,6 +927,7 @@ export function toSaveBody(d: Draft, comment?: string): PolicyModelSave {
     sshTests: d.extras.sshTests.map((it) => it.value),
     autoApprovers: d.autoApprovers,
     randomizeClientPort: d.randomizeClientPort,
+    derpMap: d.derpMap,
   };
 }
 
@@ -1020,9 +1057,160 @@ export function validateSshUser(raw: string): Issue | null {
 }
 
 /** A test destination, "target:port". */
-export function validateTestTarget(raw: string): Issue | null {
-  const { error } = splitDst(raw.trim());
-  return error ? { level: "error", text: error } : null;
+/**
+ * Whether a selector names a range of addresses rather than one host: a CIDR
+ * that is not a single address, or a host alias of one.
+ */
+export function isRange(selector: string, hosts: Record<string, string> = {}): boolean {
+  const v = hosts[selector] ?? selector;
+  const slash = v.indexOf("/");
+  if (slash < 0 || !isIpOrCidr(v)) return false;
+  return Number(v.slice(slash + 1)) !== (v.includes(":") ? 128 : 32);
+}
+
+// What headscale 0.30 refuses in tests and sshTests. Each rule below was
+// seen on a real server (a dry run of a policy with only that fault); its
+// own wording is in the comments.
+
+/**
+ * The source of a test: one user, group, tag, host or single address.
+ * Refused: "*", every autogroup and ranges ("names no user or host"), and a
+ * user headscale does not know ("matches no user").
+ */
+export function validateTestSource(raw: string, ctx: SelectorContext): Issue | null {
+  const s = raw.trim();
+  const kind = classify(s, ctx.hosts);
+  if (kind === "wildcard" || kind === "autogroup") {
+    return { level: "error", text: `a test starts from one user, group, tag or host — headscale refuses ${s} as a test source` };
+  }
+  if (isRange(s, ctx.hosts)) return { level: "error", text: `a test starts from one host — ${s} is a range of addresses` };
+  const issue = validateSelector(s, "src", ctx);
+  if (issue && kind === "user") return { ...issue, text: `${issue.text} — headscale refuses a test whose source matches no user` };
+  return issue;
+}
+
+/**
+ * One destination of a test: "<host>:<port>" with a single port. Refused: a
+ * missing port, "*", a range or list of ports ("must be a single port"), a
+ * range of addresses ("must be a single host, not a CIDR range"),
+ * autogroup:internet and autogroup:self, and a tag no machine has
+ * ("destination resolved to no IP addresses").
+ */
+export function validateTestTarget(raw: string, hosts: Record<string, string> = {}, nodeTags?: Map<string, number>): Issue | null {
+  const { selector, ports, error } = splitDst(raw.trim());
+  if (error) return { level: "error", text: error };
+  if (!/^\d+$/.test(ports)) return { level: "error", text: "a test checks one port — headscale refuses *, ranges and lists of ports here" };
+  const host = selector.replace(/^\[(.*)\]$/, "$1"); // [IPv6]:port
+  if (isRange(host, hosts)) return { level: "error", text: `a test checks one host — ${host} is a range of addresses` };
+  if (host === "autogroup:internet" || host === "autogroup:self") {
+    return { level: "error", text: `headscale refuses ${host} as a test destination` };
+  }
+  // The list of machines here may be behind, so this one is a warning.
+  if (host.startsWith("tag:") && nodeTags && !nodeTags.get(host)) {
+    return { level: "warn", text: `no machine has ${host} — headscale refuses a test whose destination resolves to no address` };
+  }
+  return null;
+}
+
+/** Autogroups an SSH test may name as a destination; headscale refuses autogroup:member and autogroup:internet. */
+export const SSH_TEST_DST_AUTOGROUPS = ["autogroup:tagged", "autogroup:self"];
+
+/** The source of an SSH test: anything a rule source can be, except a range of addresses. */
+export function validateSshTestSource(raw: string, ctx: SelectorContext): Issue | null {
+  const s = raw.trim();
+  if (isRange(s, ctx.hosts)) return { level: "error", text: `headscale refuses a range of addresses (${s}) as the source of an SSH test` };
+  return validateSelector(s, "src", ctx);
+}
+
+/** A destination of an SSH test: a tag, host, single address, user, group, or one of SSH_TEST_DST_AUTOGROUPS. */
+export function validateSshTestDst(raw: string, ctx: SelectorContext): Issue | null {
+  const s = raw.trim();
+  if (isRange(s, ctx.hosts)) return { level: "error", text: `headscale refuses a range of addresses (${s}) as the destination of an SSH test` };
+  if (s === "autogroup:member" || s === "autogroup:internet") {
+    return { level: "error", text: `headscale refuses ${s} as the destination of an SSH test — name tags, hosts or autogroup:tagged` };
+  }
+  return restrictedSelector(s, "dst", ctx, ["tag", "host", "cidr", "user", "group"], SSH_TEST_DST_AUTOGROUPS);
+}
+
+// ---- grant capabilities ----
+
+/** The capabilities in the tailscale.com domain that headscale 0.30 accepts; it refuses any other name there. */
+export const TAILSCALE_CAPS = [
+  "tailscale.com/cap/drive",
+  "tailscale.com/cap/relay",
+  "tailscale.com/cap/webui",
+  "tailscale.com/cap/kubernetes",
+  "tailscale.com/cap/tsidp",
+  "tailscale.com/cap/secrets",
+  "tailscale.com/cap/tailsql",
+];
+
+/** Capabilities the grant editor can fill in. Each value is a starting point that headscale accepts. */
+export const CAPABILITY_PRESETS: Array<{ name: string; label: string; hint: string; value: unknown[] }> = [
+  {
+    name: "tailscale.com/cap/drive",
+    label: "Taildrive",
+    hint: "The sources may use shares on the destinations. Both also need the node attributes drive:share (who shares) and drive:access (who reads).",
+    value: [{ shares: ["*"], access: "rw" }],
+  },
+  {
+    name: "tailscale.com/cap/relay",
+    label: "Peer relay",
+    hint: "The sources may relay their traffic through the destinations.",
+    value: [],
+  },
+  {
+    name: "tailscale.com/cap/secrets",
+    label: "Secrets (setec)",
+    hint: "The sources may read these secrets from a setec server on the destinations.",
+    value: [{ action: ["get"], secret: ["*"] }],
+  },
+  {
+    name: "tailscale.com/cap/tailsql",
+    label: "TailSQL",
+    hint: "The sources may query headscale's database through TailSQL. The destination is tag:tailsql and the grant also needs the port tcp:80.",
+    value: [{ src: ["headscale"] }],
+  },
+];
+
+/**
+ * The app JSON text with one more capability; text that is no JSON object
+ * is returned as it is, and a capability that is already there is kept.
+ */
+export function addCapability(appText: string, name: string, value: unknown): string {
+  let app: Record<string, unknown> = {};
+  if (appText.trim()) {
+    try {
+      const parsed: unknown = JSON.parse(appText);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return appText;
+      app = parsed as Record<string, unknown>;
+    } catch {
+      return appText;
+    }
+  }
+  if (name in app) return appText;
+  return JSON.stringify({ ...app, [name]: value }, null, 2);
+}
+
+/** What headscale 0.30 refuses in a grant's app object, and what a known capability still needs. */
+export function validateGrantApp(app: unknown, dst: string[], ip: string[]): Issue[] {
+  if (!app || typeof app !== "object" || Array.isArray(app)) return [];
+  const issues: Issue[] = [];
+  for (const [name, value] of Object.entries(app as Record<string, unknown>)) {
+    if (name.includes("://")) {
+      issues.push({ level: "error", text: `${name}: a capability is named domain/path, without a scheme such as https://` });
+    } else if (name.startsWith("tailscale.com/") && !TAILSCALE_CAPS.includes(name)) {
+      issues.push({ level: "error", text: `${name}: headscale accepts only ${TAILSCALE_CAPS.map((c) => c.split("/").pop()).join(", ")} under tailscale.com/cap/` });
+    }
+    if (!Array.isArray(value)) issues.push({ level: "error", text: `${name}: the value must be a list, e.g. [{}]` });
+  }
+  if ("tailscale.com/cap/tailsql" in (app as object)) {
+    if (!dst.includes("tag:tailsql")) issues.push({ level: "warn", text: "TailSQL runs as tag:tailsql — a grant for it names that tag as destination" });
+    if (!ip.some((p) => ["*", "80", "tcp:80", "tcp:*"].includes(p.trim()))) {
+      issues.push({ level: "warn", text: "TailSQL is a web page: the grant also needs the port tcp:80 (and tcp:443 when headscale gives machines certificates)" });
+    }
+  }
+  return issues;
 }
 
 export function validateRoutePrefix(raw: string): string | null {

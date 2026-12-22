@@ -197,7 +197,7 @@ autogroups. Changes accumulate in a draft and are applied in one reviewed save.
 | Users: create, edit, delete | ✅ | delete previews what goes; a click on a user shows its machines, auth keys and API keys; roles/invites/suspend/SCIM don't exist in headscale |
 | Tags overview | ✅ | every tag a machine has or the policy defines, as headscale reports them; tags on machines that the policy no longer defines are pointed out |
 | ACL editor + syntax check + tests | ✅ | server-side validation incl. `tests`/`sshTests` |
-| Visual ACL editor (rules, groups, tags, hosts, grants, SSH, node attributes, auto-approvers, tests) | ✅ beta | comment-preserving HuJSON patching; rule names/disable are UI-local |
+| Visual ACL editor (rules, groups, tags, hosts, grants, SSH, node attributes, auto-approvers, tests, DERP map) | ✅ beta | comment-preserving HuJSON patching; the forms hold back what headscale 0.30 refuses (checked against a real server in CI); capability buttons for Taildrive, peer relay, setec and TailSQL; rule names/disable are UI-local |
 | Policy version history + rollback | ✅ (UI-local) | headscale keeps no history; Head-Control snapshots every observed change |
 | Auth keys / API keys | ✅ | for users or tags; show-once secrets; revoked keys stay listed; an API key can record an owner; self-lockout guard when rotating the UI's own key; keys that headscale 0.32 may refuse are marked |
 | OAuth clients | ✅ | scopes and tags; show-once secret with the ready-made token command and the `tskey-client-…?baseURL=` form that joins nodes |

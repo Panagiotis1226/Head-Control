@@ -35,6 +35,7 @@ func TestLive(t *testing.T) {
 	if base == "" || key == "" {
 		t.Skip("HEADSCALE_LIVE_URL and HEADSCALE_LIVE_API_KEY not set")
 	}
+	liveGap()
 	scenario(t, base, key)
 }
 
