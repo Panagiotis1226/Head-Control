@@ -1798,3 +1798,105 @@ func TestProxyHint(t *testing.T) {
 		t.Fatalf("with TRUSTED_PROXIES: unexpected proxy hint %q", h)
 	}
 }
+
+// A registration auth ID authorises registering a device, and a failed
+// attempt can leave it valid. Whatever goes wrong, only its shortened form
+// may be stored or answered — also when headscale is unreachable, where the
+// transport error would name the whole request URL.
+func TestAuthIDNeverKeptInFull(t *testing.T) {
+	env := newTestEnv(t, nil)
+	env.login()
+	const authID = "hskey-authreq-ABCDEFsecretsecretsecret0123456789"
+	const secretPart = "secretsecretsecret"
+	env.fake.Close() // headscale is gone
+
+	for _, c := range []struct {
+		path string
+		body map[string]any
+	}{
+		{"/api/hs/auth/lookup", map[string]any{"authId": authID}},
+		{"/api/hs/auth/approve", map[string]any{"authId": authID}},
+		{"/api/hs/auth/reject", map[string]any{"authId": "https://hs.example.com/register/" + authID}},
+		{"/api/hs/register", map[string]any{"authId": authID, "userId": "1"}},
+		{"/api/hs/debug/node", map[string]any{"authId": authID, "hostname": "box"}},
+	} {
+		resp := env.do("POST", c.path, c.body, true)
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode < 500 {
+			t.Fatalf("%s: got %d, want an upstream failure: %s", c.path, resp.StatusCode, body)
+		}
+		if strings.Contains(string(body), secretPart) {
+			t.Errorf("%s answered with the full auth ID: %s", c.path, body)
+		}
+	}
+
+	for _, path := range []string{"/api/handoffs", "/api/audit"} {
+		resp := env.do("GET", path, nil, false)
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if strings.Contains(string(body), secretPart) {
+			t.Errorf("%s holds the full auth ID: %s", path, body)
+		}
+		if !strings.Contains(string(body), "hskey-authreq-ABCDEF…") {
+			t.Errorf("%s does not name the shortened auth ID: %s", path, body)
+		}
+	}
+}
+
+// What is pasted as a code is not checked before it is sent, so the part of
+// it that the "CLI equivalent" shows is quoted like every other value.
+func TestAuthIDQuotedInCLI(t *testing.T) {
+	env := newTestEnv(t, nil)
+	env.login()
+	for _, id := range []string{";id;#aaaaaaaaaaaaaaaa", "$(id)aaaaaaaaaaaaaaaa", "\nid\naaaaaaaaaaaaaaaaaa"} {
+		for _, path := range []string{"/api/hs/auth/approve", "/api/hs/auth/reject"} {
+			env.do("POST", path, map[string]any{"authId": id}, true).Body.Close()
+		}
+		env.do("POST", "/api/hs/register", map[string]any{"authId": id, "userId": "1"}, true).Body.Close()
+	}
+	out := decode[struct {
+		Entries []store.AuditEntry `json:"entries"`
+	}](t, env.do("GET", "/api/audit", nil, false))
+	seen := 0
+	for _, e := range out.Entries {
+		if !strings.HasPrefix(e.Action, "auth.") || e.Action == "auth.login" {
+			continue
+		}
+		seen++
+		// After "headscale auth <kind> " comes one quoted word.
+		rest := strings.SplitN(e.CLI, " ", 4)
+		if len(rest) < 4 || !strings.HasPrefix(rest[3], "'") {
+			t.Errorf("auth ID not quoted in %q", e.CLI)
+		}
+	}
+	if seen != 9 {
+		t.Fatalf("expected 9 audited decisions, saw %d", seen)
+	}
+}
+
+// Nothing the API answers may be cached: not a list, not an error, not the
+// answer that shows a new secret once.
+func TestAPIAnswersAreNotCached(t *testing.T) {
+	env := newTestEnv(t, nil)
+	check := func(what string, resp *http.Response) {
+		t.Helper()
+		resp.Body.Close()
+		if got := resp.Header.Get("Cache-Control"); got != "no-store" {
+			t.Errorf("%s: Cache-Control = %q, want no-store", what, got)
+		}
+	}
+	check("unauthenticated", env.do("GET", "/api/hs/nodes", nil, false))
+	check("session", env.do("GET", "/api/auth/session", nil, false))
+	check("wrong method", env.do("DELETE", "/api/auth/session", nil, false))
+	env.login()
+	check("list", env.do("GET", "/api/hs/nodes", nil, false))
+	check("new key", env.do("POST", "/api/hs/apikeys", map[string]any{}, true))
+
+	// The app itself is not an API answer.
+	resp := env.do("GET", "/", nil, false)
+	resp.Body.Close()
+	if got := resp.Header.Get("Cache-Control"); got == "no-store" {
+		t.Errorf("the app page is marked no-store")
+	}
+}

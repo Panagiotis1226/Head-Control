@@ -38,7 +38,7 @@ func (s *Server) handleAuthLookup(w http.ResponseWriter, r *http.Request) {
 	}
 	ar, err := s.hs.GetAuthRequest(r.Context(), authID)
 	if err != nil {
-		writeUpstreamErr(w, err)
+		writeAuthErr(w, err, authID)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"request": ar})
@@ -64,16 +64,18 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	}
 
 	node, err := s.hs.RegisterAuthRequest(r.Context(), authID, req.UserID)
-	cli := fmt.Sprintf("headscale auth register %s %s", shortAuthID(authID), shq(userName))
+	cli := fmt.Sprintf("headscale auth register %s %s", shq(shortAuthID(authID)), shq(userName))
 
+	// An error text never keeps the whole ID: a failed attempt can leave it
+	// valid, and the history is exported.
 	status, detail := "ok", ""
 	if err != nil {
-		status, detail = "failed", err.Error()
+		status, detail = "failed", scrubAuthID(err.Error(), authID)
 	}
 	s.st.AppendHandoff(store.Handoff{AuthID: shortAuthID(authID), Kind: "register", UserName: userName, Status: status, Detail: detail})
 	if err != nil {
-		s.audit(store.AuditEntry{Action: "auth.register", TargetName: userName, Summary: "authId " + shortAuthID(authID), Outcome: "error", Error: err.Error(), CLI: cli})
-		writeUpstreamErr(w, err)
+		s.audit(store.AuditEntry{Action: "auth.register", TargetName: userName, Summary: "authId " + shortAuthID(authID), Outcome: "error", Error: detail, CLI: cli})
+		writeAuthErr(w, err, authID)
 		return
 	}
 	s.audit(store.AuditEntry{Action: "auth.register", TargetType: "node", TargetID: node.ID, TargetName: userName,
@@ -110,21 +112,21 @@ func (s *Server) handleAuthDecision(w http.ResponseWriter, r *http.Request, kind
 	} else {
 		err = s.hs.RejectAuthRequest(r.Context(), authID)
 	}
-	cli := fmt.Sprintf("headscale auth %s %s", kind, shortAuthID(authID))
+	cli := fmt.Sprintf("headscale auth %s %s", kind, shq(shortAuthID(authID)))
 
 	status, detail := "ok", ""
 	if err != nil {
-		status, detail = "failed", err.Error()
+		status, detail = "failed", scrubAuthID(err.Error(), authID)
 	}
 	s.st.AppendHandoff(store.Handoff{AuthID: shortAuthID(authID), Kind: kind, Status: status, Detail: detail})
 	if err != nil {
-		s.audit(store.AuditEntry{Action: "auth." + kind, Summary: "authId " + shortAuthID(authID), Outcome: "error", Error: err.Error(), CLI: cli})
+		s.audit(store.AuditEntry{Action: "auth." + kind, Summary: "authId " + shortAuthID(authID), Outcome: "error", Error: detail, CLI: cli})
 		if hsclient.IsCode(err, hsclient.CodeAuthRequestKind) && kind == "approve" {
 			writeErr(w, http.StatusConflict, hsclient.CodeAuthRequestKind,
 				"this is a registration, not an SSH check — register it to a user instead of approving it")
 			return
 		}
-		writeUpstreamErr(w, err)
+		writeAuthErr(w, err, authID)
 		return
 	}
 	s.audit(store.AuditEntry{Action: "auth." + kind, Summary: "authId " + shortAuthID(authID), CLI: cli})

@@ -2,8 +2,11 @@ package hsclient_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/panagiotis1226/head-control/internal/hsclient"
@@ -259,5 +262,85 @@ func TestLegacyBackfill(t *testing.T) {
 	he, ok := hsclient.AsError(err)
 	if !ok || he.HTTPStatus != http.StatusBadRequest || he.Message() != "not confirmed, aborting" {
 		t.Errorf("an unconfirmed backfill: got %v", err)
+	}
+}
+
+// A redirect is never followed: the API does not redirect, so one means
+// HEADSCALE_URL is not the final address, and following it would let the
+// answering server choose where the next request goes.
+func TestRedirectIsNotFollowed(t *testing.T) {
+	var elsewhere int
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		elsewhere++
+		w.Write([]byte(`{"nodes":[]}`))
+	}))
+	defer target.Close()
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+r.URL.Path, http.StatusMovedPermanently)
+	}))
+	defer front.Close()
+
+	c, err := hsclient.New(front.URL, testKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = c.ListNodes(context.Background(), hsclient.NodeFilter{})
+	var re *hsclient.RedirectError
+	if !errors.As(err, &re) {
+		t.Fatalf("got %v, want a RedirectError", err)
+	}
+	if re.Status != http.StatusMovedPermanently || re.Location != target.URL {
+		t.Errorf("redirect error: %+v", re)
+	}
+	if !strings.Contains(err.Error(), "HEADSCALE_URL") || strings.Contains(err.Error(), "/api/") {
+		t.Errorf("message should name the setting and no path: %s", err)
+	}
+	if elsewhere != 0 {
+		t.Errorf("the redirect was followed %d time(s)", elsewhere)
+	}
+}
+
+// An unanswered call names the host and the reason, never the request path:
+// a path can hold a registration auth ID, and the text is stored.
+func TestTransportErrorHasNoPath(t *testing.T) {
+	c, fake := newClientAndFake(t)
+	host := strings.TrimPrefix(fake.URL(), "http://")
+	fake.Close()
+	const authID = "hskey-authreq-ABCDEFsecretsecretsecret0123456789"
+	_, err := c.GetAuthRequest(context.Background(), authID)
+	if err == nil {
+		t.Fatal("expected an error")
+	}
+	if strings.Contains(err.Error(), "secret") || strings.Contains(err.Error(), "/auth-requests") {
+		t.Errorf("error names the request path: %s", err)
+	}
+	if !strings.Contains(err.Error(), host) {
+		t.Errorf("error should name the host %s: %s", host, err)
+	}
+}
+
+// "." and ".." are not IDs; they are refused before anything is sent.
+func TestDotSegmentsAreNotIDs(t *testing.T) {
+	var calls int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls++ }))
+	defer srv.Close()
+	c, err := hsclient.New(srv.URL, testKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	for _, id := range []string{".", ".."} {
+		if _, err := c.GetNode(ctx, id); !hsclient.IsNotFound(err) {
+			t.Errorf("GetNode(%q): %v, want not found", id, err)
+		}
+		if err := c.RevokeAPIKey(ctx, id); !hsclient.IsNotFound(err) {
+			t.Errorf("RevokeAPIKey(%q): %v, want not found", id, err)
+		}
+		if err := c.ApproveAuthRequest(ctx, id); !hsclient.IsNotFound(err) {
+			t.Errorf("ApproveAuthRequest(%q): %v, want not found", id, err)
+		}
+	}
+	if calls != 0 {
+		t.Errorf("%d request(s) left for a dot segment", calls)
 	}
 }

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"net/url"
 	"regexp"
 	"strings"
 )
@@ -45,4 +46,21 @@ func shortAuthID(id string) string {
 		keep = len(secret) / 2
 	}
 	return label + secret[:keep] + "…"
+}
+
+// scrubAuthID replaces every occurrence of a registration auth ID in text by
+// its shortened form. Error texts go through it before they are stored or
+// answered: a failed connection names the whole request URL, and headscale
+// may quote the ID back.
+func scrubAuthID(text, authID string) string {
+	if authID == "" {
+		return text
+	}
+	short := shortAuthID(authID)
+	text = strings.ReplaceAll(text, authID, short)
+	// The ID is also there as a URL writes it.
+	if esc := url.PathEscape(authID); esc != authID {
+		text = strings.ReplaceAll(text, esc, short)
+	}
+	return text
 }

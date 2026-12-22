@@ -13,6 +13,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -80,7 +81,7 @@ func WithCACert(path string) Option {
 		}
 		transport := http.DefaultTransport.(*http.Transport).Clone()
 		transport.TLSClientConfig = &tls.Config{RootCAs: pool}
-		c.hc = &http.Client{Transport: transport, Timeout: c.hc.Timeout}
+		c.hc = &http.Client{Transport: transport, Timeout: c.hc.Timeout, CheckRedirect: noRedirect}
 		return nil
 	}
 }
@@ -97,7 +98,7 @@ func New(baseURL, apiKey string, opts ...Option) (*Client, error) {
 	c := &Client{
 		base:   u,
 		apiKey: apiKey,
-		hc:     &http.Client{Timeout: 30 * time.Second},
+		hc:     &http.Client{Timeout: 30 * time.Second, CheckRedirect: noRedirect},
 		sleep:  sleepContext,
 	}
 	for _, opt := range opts {
@@ -107,6 +108,12 @@ func New(baseURL, apiKey string, opts ...Option) (*Client, error) {
 	}
 	return c, nil
 }
+
+// noRedirect makes a redirect the answer instead of following it. The API
+// never redirects, so one means HEADSCALE_URL is not the final address (http
+// in front of https, a proxy that moved it), or a server that should not be
+// trusted to choose where the next request goes.
+func noRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
 func sleepContext(ctx context.Context, d time.Duration) error {
 	t := time.NewTimer(d)
@@ -207,6 +214,13 @@ func (c *Client) once(ctx context.Context, cl call, payload []byte) (*reply, err
 	if cl.legacy {
 		root = apiV1
 	}
+	// An ID is one path segment. "." and ".." are not IDs, and a server or
+	// proxy on the way may resolve them to another path, so they never leave.
+	for _, seg := range strings.Split(cl.path, "/") {
+		if seg == "." || seg == ".." {
+			return nil, &Error{HTTPStatus: http.StatusNotFound, Code: CodeNotFound, Title: "Nothing has this ID."}
+		}
+	}
 	// The path arrives escaped. Set both forms so URL.String() sends it as
 	// is instead of escaping the "%" signs a second time.
 	u := *c.base
@@ -247,9 +261,12 @@ func (c *Client) once(ctx context.Context, cl call, payload []byte) (*reply, err
 
 	resp, err := c.hc.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("calling headscale: %w", err)
+		return nil, transportError(cl.method, u.Host, err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode >= 300 && resp.StatusCode <= 399 {
+		return nil, &RedirectError{Status: resp.StatusCode, Location: redirectTarget(resp)}
+	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
 	if err != nil {
 		return nil, fmt.Errorf("reading headscale response: %w", err)
@@ -307,4 +324,38 @@ func etagOf(revision string) string {
 		return revision
 	}
 	return `"` + revision + `"`
+}
+
+// transportError reports a call that got no answer. It names the host and
+// the reason but not the request URL: a path can hold a secret (a
+// registration auth ID), and this text ends up in logs and in the history.
+func transportError(method, host string, err error) error {
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		err = ue.Err
+	}
+	return fmt.Errorf("calling headscale (%s %s): %w", method, host, err)
+}
+
+// RedirectError is headscale (or something in front of it) answering an API
+// call with a redirect, which is not followed.
+type RedirectError struct {
+	Status   int
+	Location string // scheme and host of the target; "" when none was named
+}
+
+func (e *RedirectError) Error() string {
+	if e.Location == "" {
+		return fmt.Sprintf("headscale answered with a redirect (http %d) instead of the API; check HEADSCALE_URL", e.Status)
+	}
+	return fmt.Sprintf("headscale answered with a redirect to %s (http %d); set HEADSCALE_URL to the final address", e.Location, e.Status)
+}
+
+// redirectTarget is where a redirect points, without path or query.
+func redirectTarget(resp *http.Response) string {
+	loc, err := resp.Location()
+	if err != nil || loc.Host == "" {
+		return ""
+	}
+	return loc.Scheme + "://" + loc.Host
 }

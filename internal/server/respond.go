@@ -133,6 +133,17 @@ func writeUpstreamErrWith(w http.ResponseWriter, err error, extra map[string]any
 	writeJSON(w, status, out)
 }
 
+// writeAuthErr is writeUpstreamErr for a call about a registration auth ID:
+// the ID never goes back in full, whatever the error says.
+func writeAuthErr(w http.ResponseWriter, err error, authID string) {
+	status, body := upstreamError(err)
+	body.Message = scrubAuthID(body.Message, authID)
+	if he, ok := hsclient.AsError(err); ok && he.RetryAfter > 0 && status == http.StatusTooManyRequests {
+		w.Header().Set("Retry-After", strconv.Itoa(int(he.RetryAfter.Seconds())))
+	}
+	writeJSON(w, status, map[string]any{"error": body})
+}
+
 // decodeBody reads a JSON request body into v (1MB cap).
 func decodeBody(w http.ResponseWriter, r *http.Request, v any) bool {
 	return decodeBodyLimit(w, r, v, 1<<20)

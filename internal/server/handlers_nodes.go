@@ -364,10 +364,10 @@ func (s *Server) handleDebugCreateNode(w http.ResponseWriter, r *http.Request) {
 		req.AuthID = "hskey-authreq-" + hex.EncodeToString(buf)
 	}
 	ar, err := s.hs.CreateDebugNode(r.Context(), hsclient.DebugNodeRequest{AuthID: req.AuthID, Hostname: req.Hostname, Routes: req.Routes})
-	cli := fmt.Sprintf("headscale debug create-node --name %s --key %s", shq(req.Hostname), shortAuthID(req.AuthID))
+	cli := fmt.Sprintf("headscale debug create-node --name %s --key %s", shq(req.Hostname), shq(shortAuthID(req.AuthID)))
 	if err != nil {
-		s.audit(store.AuditEntry{Action: "node.debug_create", TargetName: req.Hostname, Outcome: "error", Error: err.Error(), CLI: cli})
-		writeUpstreamErr(w, err)
+		s.audit(store.AuditEntry{Action: "node.debug_create", TargetName: req.Hostname, Outcome: "error", Error: scrubAuthID(err.Error(), req.AuthID), CLI: cli})
+		writeAuthErr(w, err, req.AuthID)
 		return
 	}
 	s.audit(store.AuditEntry{Action: "node.debug_create", TargetName: req.Hostname, Summary: "authId " + shortAuthID(ar.ID), CLI: cli})

@@ -41,6 +41,15 @@ func securityHeaders(hsts bool) func(http.Handler) http.Handler {
 	}
 }
 
+// noStore keeps API answers out of every cache, the browser's included: they
+// hold the tailnet's state, the policy and, once, a new key's secret.
+func noStore(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		next.ServeHTTP(w, r)
+	})
+}
+
 // requireAuth gates the API behind a valid session and stashes it in context.
 func (s *Server) requireAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

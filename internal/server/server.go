@@ -162,6 +162,8 @@ func (s *Server) Handler() http.Handler {
 }
 
 func (s *Server) apiRoutes(r chi.Router) {
+	r.Use(noStore)
+
 	// Unauthenticated: login + session introspection.
 	r.Post("/auth/login", s.handleLogin)
 	r.Get("/auth/session", s.handleSession)
