@@ -3,7 +3,7 @@
 [![CI](https://github.com/Panagiotis1226/Head-Control/actions/workflows/ci.yaml/badge.svg)](https://github.com/Panagiotis1226/Head-Control/actions/workflows/ci.yaml)
 [![Release](https://img.shields.io/github/v/release/Panagiotis1226/Head-Control)](https://github.com/Panagiotis1226/Head-Control/releases)
 [![Container](https://img.shields.io/badge/ghcr.io-head--control-blue?logo=docker)](https://github.com/Panagiotis1226/Head-Control/pkgs/container/head-control)
-[![License](https://img.shields.io/badge/license-MIT%20%2B%20Commons%20Clause-green)](LICENSE)
+[![License](https://img.shields.io/badge/license-AGPL--3.0-green)](LICENSE)
 [![Ko-fi](https://img.shields.io/badge/Ko--fi-support-ff5e5b?logo=kofi&logoColor=white)](https://ko-fi.com/panagiotis1226)
 
 > **This is the `headscale-0.30` branch: pre-releases of Head-Control for headscale 0.30**, which
@@ -12,9 +12,18 @@
 > `:hs-v0.30-dev` (every push). For headscale 0.29, use the released Head-Control 0.2.x
 > (`:latest`, [`main` branch](https://github.com/Panagiotis1226/Head-Control/tree/main)).
 > Upgrading from 0.2.x: read the upgrade notes in [CHANGELOG.md](CHANGELOG.md) first.
+>
+> **Testers wanted.** If you run a headscale 0.30 pre-release, try the `:hs-v0.30` image against
+> it: join a machine with an auth key and with an OAuth client, approve a device, edit the policy
+> in ACLs Beta, open Settings → Headscale. Whatever breaks or reads wrong, please
+> [open an issue](https://github.com/Panagiotis1226/Head-Control/issues/new/choose) with your
+> headscale and Head-Control versions.
 
 **A self-hosted admin console for [headscale](https://github.com/juanfont/headscale) 0.30** — the
 Tailscale control-plane experience, for your own coordination server.
+
+Not to be confused with [HeadControl](https://github.com/ahmadzip/HeadControl), a different project
+(a minimal dashboard built with Go and HTMX).
 
 - **One `docker-compose.yaml` to deploy.** Prebuilt multi-arch image on ghcr.io — no cloning, no building.
 - **The headscale API key never touches your browser.** Head-Control's Go backend holds it
@@ -264,12 +273,18 @@ GitHub Actions are pinned to exact commits, and Dependabot keeps those pins curr
 
 ## AI disclosure
 
-This is a vibe-coded project: the codebase was co-authored with **Claude** (Anthropic's AI),
-which wrote the bulk of the implementation under human direction, with human edits, review, and
-real-world testing on top. The design was researched against the headscale source and
-the behavior verified end-to-end against a live headscale server before release — but you should
-weigh the AI co-authorship in your own trust assessment, as with any dependency. Bug reports are
-very welcome; they get fixed the same way the code was written.
+Most of Head-Control's code was written by **Claude** (Anthropic's AI) under the maintainer's
+direction. The maintainer decides what is built and is responsible for what ships. Weigh that in
+your own trust assessment, as with any dependency. What stands behind a release:
+
+- every call to headscale is checked against headscale's published API document;
+- CI runs the built image against a real headscale on every push;
+- a vulnerability scan of the Go toolchain, modules and frontend packages runs on every push and
+  weekly;
+- the code has had security reviews; findings and fixes are in the changelog;
+- joins, device approval, SSH checks and OIDC login were tested with real Tailscale clients.
+
+Bug reports are very welcome.
 
 ## Support
 
@@ -278,7 +293,9 @@ If Head-Control is useful to you, you can support its development on
 
 ## License
 
-[MIT with Commons Clause](LICENSE) — free for anyone to use, modify, and self-host, personally or
-inside a company. What the Commons Clause removes is the right to **sell** Head-Control: no selling
-the software itself, and no paid hosting/consulting/support offerings whose value derives
-substantially from it.
+[GNU AGPL v3](LICENSE) — open source. Free to use, change and self-host, personally or inside a
+company. If you offer a changed version to others, including as a hosted service, you must give
+them its source under the same licence.
+
+Copyright © 2026 Panagiotis. Versions up to 0.2.2 and 0.3.0-alpha.4 were released under MIT with
+the Commons Clause.
