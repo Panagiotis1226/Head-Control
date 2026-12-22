@@ -24,6 +24,11 @@ const (
 	MaxHeadscaleMinor = 30
 )
 
+// MinTailscaleClient is the oldest Tailscale client headscale 0.30 lets
+// connect (capability version 123). An older client stays listed but cannot
+// reach the server, so it cannot be updated from here either.
+const MinTailscaleClient = "1.86"
+
 // Config is the process configuration.
 type Config struct {
 	// Required.

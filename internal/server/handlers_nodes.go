@@ -291,6 +291,32 @@ func (s *Server) handleSetApproval(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"node": node})
 }
 
+// handleUpdateClient asks a machine to update its Tailscale client. The
+// answer comes when the machine started, not when it is done. A machine
+// that does not start is refused by headscale with update_refused; its
+// details.reason says why (not connected, remote updates not allowed, the
+// client refused, no answer in time).
+func (s *Server) handleUpdateClient(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	node, err := s.hs.UpdateNodeClient(r.Context(), id)
+	cli := "headscale nodes update-client " + shq(id)
+	if err != nil {
+		entry := store.AuditEntry{Action: "node.update-client", TargetType: "node", TargetID: id, Outcome: "error", Error: err.Error(), CLI: cli}
+		if he, ok := hsclient.AsError(err); ok && he.Object != nil {
+			entry.TargetName = he.Object.Name
+		}
+		if reason := hsclient.DetailString(err, "reason"); reason != "" {
+			entry.Error = "update refused: " + reason
+		}
+		s.audit(entry)
+		writeUpstreamErr(w, err)
+		return
+	}
+	s.audit(store.AuditEntry{Action: "node.update-client", TargetType: "node", TargetID: id, TargetName: node.Name,
+		Summary: "client " + node.ClientVersion, CLI: cli})
+	writeJSON(w, http.StatusOK, map[string]any{"node": node})
+}
+
 func (s *Server) handleBackfillIPs(w http.ResponseWriter, r *http.Request) {
 	confirmed := r.URL.Query().Get("confirmed") == "true"
 	if !confirmed {

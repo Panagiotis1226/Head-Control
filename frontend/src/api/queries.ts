@@ -263,6 +263,10 @@ export const useSetApproval = () =>
     post<{ node: Node }>(`/api/hs/nodes/${v.id}/approval`, { approved: v.approved, revision: v.revision }),
   );
 
+/** Asks the machine to update its Tailscale client; answers once it started. */
+export const useUpdateClient = () =>
+  useInvalidating([["nodes"]], (v: { id: string }) => post<{ node: Node }>(`/api/hs/nodes/${v.id}/update-client`));
+
 export const useBackfillIps = () =>
   useInvalidating([["nodes"]], () =>
     post<{ changes: string[]; confirmed: boolean }>("/api/hs/nodes/backfillips?confirmed=true"),

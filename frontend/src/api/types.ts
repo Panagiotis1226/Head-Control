@@ -190,6 +190,8 @@ export interface Meta {
   headscale: HeadscaleStatus;
   headscaleUrl: string;
   publicServerUrl: string;
+  /** The oldest Tailscale client this headscale lets connect, e.g. "1.86". */
+  minClientVersion?: string;
   basePath: string;
   capabilities: {
     policyFileMounted: boolean;

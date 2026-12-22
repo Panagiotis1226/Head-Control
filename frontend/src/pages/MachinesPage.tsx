@@ -1,5 +1,6 @@
 // Machines: table with search + filters, rename / tags / routes / expire /
-// approve / delete flows, node detail drawer, and the Add-device wizard.
+// approve / update client / delete flows, bulk actions on selected rows
+// (MachinesBulk.tsx), node detail drawer, and the Add-device wizard.
 //
 // Every write sends the revision of the machine as it was shown. Headscale
 // refuses a write for a machine that changed since (409); the page then says
@@ -20,6 +21,7 @@ import {
   useSetApproval,
   useSetRoutes,
   useSetTags,
+  useUpdateClient,
   useUsers,
 } from "../api/queries";
 import type { Node } from "../api/types";
@@ -37,6 +39,7 @@ import { Badge, Button, Checkbox, EmptyState, Field, Input, Modal, OnlineDot, Ro
 import {
   DAY,
   absoluteTime,
+  clientTooOld,
   expiresWithin,
   nodeAdvertisesExit,
   nodeIsExitNode,
@@ -46,12 +49,13 @@ import {
   subnetRoutesOf,
   userLabel,
 } from "../lib/format";
+import { BulkBar, BulkModal, updateRefusedText, type BulkAction } from "./MachinesBulk";
 
 // A node name is a DNS label: lowercase letters, digits and hyphens, not at
 // either end, at most 63 characters.
 const HOSTNAME_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 
-type NodeAction = "rename" | "tags" | "routes" | "expire" | "approve" | "unapprove" | "delete";
+type NodeAction = "rename" | "tags" | "routes" | "expire" | "approve" | "unapprove" | "update-client" | "delete";
 
 /**
  * The toast of a failed write. A machine that changed since it was loaded is
@@ -76,7 +80,7 @@ type Filter =
   | { kind: "is"; value: string }
   | { kind: "registered"; value: string };
 
-function nodeMatches(n: Node, search: string, filters: Filter[]): boolean {
+function nodeMatches(n: Node, search: string, filters: Filter[], minClient?: string): boolean {
   if (search) {
     const hay = [n.name, n.hostname, ...(n.addresses ?? []), ownerLabel(n.owner), n.os, n.clientVersion]
       .join(" ")
@@ -116,6 +120,8 @@ function nodeMatches(n: Node, search: string, filters: Filter[]): boolean {
               return n.owner.tags.length > 0;
             case "update-available":
               return n.updateAvailable;
+            case "client-too-old":
+              return clientTooOld(n.clientVersion, minClient);
             case "pending-routes":
               return subnetRoutesOf(n).pending.length > 0 ||
                 (nodeAdvertisesExit(n) && !nodeIsExitNode(n));
@@ -148,11 +154,16 @@ export function MachinesPage() {
     | { kind: "routes"; node: Node }
     | { kind: "expire"; node: Node }
     | { kind: "unapprove"; node: Node }
+    | { kind: "update-client"; node: Node }
     | { kind: "delete"; node: Node }
+    | { kind: "bulk"; action: BulkAction; nodes: Node[] }
     | { kind: "add" }
     | null
   >(null);
+  // Machines ticked for a bulk action, by ID.
+  const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const deviceApproval = meta?.capabilities.deviceApproval ?? false;
+  const minClient = meta?.minClientVersion;
   const setApproval = useSetApproval();
   const toast = useToast();
 
@@ -173,10 +184,29 @@ export function MachinesPage() {
   };
 
   const filtered = useMemo(
-    () => (nodes ?? []).filter((n) => nodeMatches(n, search, filters)),
-    [nodes, search, filters],
+    () => (nodes ?? []).filter((n) => nodeMatches(n, search, filters, minClient)),
+    [nodes, search, filters, minClient],
   );
   const detailNode = (nodes ?? []).find((n) => n.id === detailId);
+  // What is ticked and still exists, in the order of the list.
+  const selectedNodes = useMemo(() => (nodes ?? []).filter((n) => selected.has(n.id)), [nodes, selected]);
+  const allShownSelected = filtered.length > 0 && filtered.every((n) => selected.has(n.id));
+  const toggle = (id: string, on: boolean) =>
+    setSelected((cur) => {
+      const next = new Set(cur);
+      if (on) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  const toggleAllShown = (on: boolean) =>
+    setSelected((cur) => {
+      const next = new Set(cur);
+      for (const n of filtered) {
+        if (on) next.add(n.id);
+        else next.delete(n.id);
+      }
+      return next;
+    });
 
   const addFilter = (f: Filter) => {
     setFilters((fs) =>
@@ -210,7 +240,12 @@ export function MachinesPage() {
           onChange={(e) => setSearch(e.target.value)}
           className="max-w-xs"
         />
-        <FilterPicker onAdd={addFilter} nodes={nodes ?? []} deviceApproval={deviceApproval} />
+        <FilterPicker
+          onAdd={addFilter}
+          nodes={nodes ?? []}
+          deviceApproval={deviceApproval}
+          anyTooOld={(nodes ?? []).some((n) => clientTooOld(n.clientVersion, minClient))}
+        />
         {filters.map((f, i) => (
           <Badge key={i} tone="blue">
             {f.kind}:{f.value}
@@ -223,6 +258,15 @@ export function MachinesPage() {
           </Badge>
         ))}
       </div>
+
+      {selectedNodes.length > 0 && (
+        <BulkBar
+          selected={selectedNodes}
+          deviceApproval={deviceApproval}
+          onAction={(action) => setModal({ kind: "bulk", action, nodes: selectedNodes })}
+          onClear={() => setSelected(new Set())}
+        />
+      )}
 
       {isLoading ? (
         <p className="text-sm text-slate-500">Loading machines…</p>
@@ -240,6 +284,15 @@ export function MachinesPage() {
         <Table
           head={
             <>
+              <Th className="w-8">
+                <input
+                  type="checkbox"
+                  aria-label="Select all machines shown"
+                  className="h-4 w-4 rounded-sm border-slate-300 text-indigo-600 focus:ring-indigo-500 dark:border-slate-600"
+                  checked={allShownSelected}
+                  onChange={(e) => toggleAllShown(e.target.checked)}
+                />
+              </Th>
               <Th>Machine</Th>
               <Th>Owner</Th>
               <Th>Address</Th>
@@ -255,6 +308,9 @@ export function MachinesPage() {
               key={n.id}
               node={n}
               deviceApproval={deviceApproval}
+              minClient={minClient}
+              selected={selected.has(n.id)}
+              onSelect={(on) => toggle(n.id, on)}
               onOpen={() => navigate(`/machines/${n.id}`)}
               onAction={onAction(n)}
               onFilterUser={(u) => addFilter({ kind: "user", value: u })}
@@ -269,7 +325,19 @@ export function MachinesPage() {
       {modal?.kind === "routes" && <RoutesModal node={modal.node} onClose={() => setModal(null)} />}
       {modal?.kind === "expire" && <ExpireModal node={modal.node} onClose={() => setModal(null)} />}
       {modal?.kind === "unapprove" && <UnapproveModal node={modal.node} onClose={() => setModal(null)} />}
+      {modal?.kind === "update-client" && <UpdateClientModal node={modal.node} onClose={() => setModal(null)} />}
       {modal?.kind === "delete" && <DeleteModal node={modal.node} onClose={() => setModal(null)} />}
+      {modal?.kind === "bulk" && (
+        <BulkModal
+          action={modal.action}
+          nodes={modal.nodes}
+          onClose={(doneIds) => {
+            // What is done leaves the selection; what failed stays ticked.
+            setSelected((cur) => new Set([...cur].filter((id) => !doneIds.includes(id))));
+            setModal(null);
+          }}
+        />
+      )}
       {modal?.kind === "add" && (
         <AddDeviceWizard
           publicServerUrl={meta?.publicServerUrl ?? ""}
@@ -281,6 +349,7 @@ export function MachinesPage() {
         <NodeDetail
           node={detailNode}
           deviceApproval={deviceApproval}
+          minClient={minClient}
           onClose={() => navigate("/machines")}
           onAction={onAction(detailNode)}
         />
@@ -293,10 +362,12 @@ function FilterPicker({
   onAdd,
   nodes,
   deviceApproval,
+  anyTooOld,
 }: {
   onAdd: (f: Filter) => void;
   nodes: Node[];
   deviceApproval: boolean;
+  anyTooOld: boolean;
 }) {
   const users = [...new Set(nodes.flatMap((n) => (n.owner.user ? [userLabel(n.owner.user)] : [])))];
   const tags = [...new Set(nodes.flatMap((n) => n.owner.tags))];
@@ -327,6 +398,7 @@ function FilterPicker({
         <option value="is:tagged">tagged</option>
         <option value="is:never-expires">never expires</option>
         <option value="is:update-available">client update available</option>
+        {anyTooOld && <option value="is:client-too-old">client too old for headscale</option>}
       </optgroup>
       <optgroup label="Registered via">
         <option value="registered:authKey">auth key</option>
@@ -355,7 +427,7 @@ function FilterPicker({
   );
 }
 
-function NodeBadges({ n, deviceApproval }: { n: Node; deviceApproval: boolean }) {
+function NodeBadges({ n, deviceApproval, minClient }: { n: Node; deviceApproval: boolean; minClient?: string }) {
   const routes = subnetRoutesOf(n);
   return (
     <span className="flex flex-wrap gap-1">
@@ -371,6 +443,14 @@ function NodeBadges({ n, deviceApproval }: { n: Node; deviceApproval: boolean })
       {routes.advertised.length > 0 && <Badge tone="blue">Subnet router</Badge>}
       {(routes.pending.length > 0 || (nodeAdvertisesExit(n) && !nodeIsExitNode(n))) && (
         <Badge tone="yellow">Routes pending</Badge>
+      )}
+      {clientTooOld(n.clientVersion, minClient) && (
+        <Badge
+          tone="red"
+          title={`Its Tailscale client (${shortClientVersion(n.clientVersion)}) is older than ${minClient}, the oldest this headscale lets connect. Update the client on the machine itself.`}
+        >
+          Client too old
+        </Badge>
       )}
       {n.problems.length > 0 && (
         <Badge tone="red" title={`headscale reports: ${n.problems.join(", ")}`}>
@@ -388,12 +468,14 @@ function nodeMenu(n: Node, deviceApproval: boolean): ReadonlyArray<readonly [Nod
     : n.approved
       ? [["unapprove", "Take back approval…"]]
       : [["approve", "Approve device"]];
+  const update: Array<readonly [NodeAction, string]> = n.updateAvailable ? [["update-client", "Update client…"]] : [];
   return [
     ...approval,
     ["rename", "Rename"],
     ["tags", "Edit tags"],
     ["routes", "Edit route settings"],
     ["expire", "Expiry…"],
+    ...update,
     ["delete", "Delete…"],
   ];
 }
@@ -401,6 +483,9 @@ function nodeMenu(n: Node, deviceApproval: boolean): ReadonlyArray<readonly [Nod
 function NodeRow({
   node: n,
   deviceApproval,
+  minClient,
+  selected,
+  onSelect,
   onOpen,
   onAction,
   onFilterUser,
@@ -408,6 +493,9 @@ function NodeRow({
 }: {
   node: Node;
   deviceApproval: boolean;
+  minClient?: string;
+  selected: boolean;
+  onSelect: (on: boolean) => void;
   onOpen: () => void;
   onAction: (kind: NodeAction) => void;
   onFilterUser: (user: string) => void;
@@ -415,10 +503,19 @@ function NodeRow({
 }) {
   const tagged = n.owner.tags.length > 0;
   return (
-    <tr className="hover:bg-slate-50 dark:hover:bg-slate-800/50">
+    <tr className={selected ? "bg-indigo-50/60 dark:bg-indigo-950/30" : "hover:bg-slate-50 dark:hover:bg-slate-800/50"}>
+      <Td>
+        <input
+          type="checkbox"
+          aria-label={`Select ${n.name || n.hostname}`}
+          className="h-4 w-4 rounded-sm border-slate-300 text-indigo-600 focus:ring-indigo-500 dark:border-slate-600"
+          checked={selected}
+          onChange={(e) => onSelect(e.target.checked)}
+        />
+      </Td>
       <Td>
         <button onClick={onOpen} className="text-left">
-          <span className="font-medium text-slate-900 hover:underline dark:text-slate-100">
+          <span className="whitespace-nowrap font-medium text-slate-900 hover:underline dark:text-slate-100">
             {n.name || n.hostname}
           </span>
           {n.hostname && n.hostname !== n.name && (
@@ -428,7 +525,7 @@ function NodeRow({
           )}
         </button>
         <div className="mt-1">
-          <NodeBadges n={n} deviceApproval={deviceApproval} />
+          <NodeBadges n={n} deviceApproval={deviceApproval} minClient={minClient} />
         </div>
       </Td>
       <Td>
@@ -903,6 +1000,50 @@ function DeleteModal({ node, onClose }: { node: Node; onClose: () => void }) {
 }
 
 /** Taking an approval back cuts the device off until it is approved again. */
+function UpdateClientModal({ node, onClose }: { node: Node; onClose: () => void }) {
+  const update = useUpdateClient();
+  const toast = useToast();
+  const name = node.name || node.hostname;
+  return (
+    <ConfirmDialog
+      title={`Update the Tailscale client on ${name}?`}
+      confirmLabel="Start update"
+      busy={update.isPending}
+      cli={`headscale nodes update-client ${node.id}`}
+      message={
+        <div className="space-y-2">
+          <p>
+            The machine installs the newest stable Tailscale client
+            {node.clientVersion ? <> (it runs {shortClientVersion(node.clientVersion)})</> : null}. Its connection drops
+            for a moment while the client restarts.
+          </p>
+          <p className="text-xs text-slate-500">
+            Headscale answers when the machine started, not when it is done; the version shown here changes once the
+            machine reconnects. A machine must be connected and allow updates from the server (
+            <Code>tailscale set --auto-update</Code>).
+          </p>
+        </div>
+      }
+      onCancel={onClose}
+      onConfirm={() =>
+        update.mutate(
+          { id: node.id },
+          {
+            onSuccess: () => {
+              toast.success(`Update started on ${name}`);
+              onClose();
+            },
+            onError: (e) => {
+              toast.error(`${name} did not start the update`, updateRefusedText(e) ?? errorText(e));
+              onClose();
+            },
+          },
+        )
+      }
+    />
+  );
+}
+
 function UnapproveModal({ node, onClose }: { node: Node; onClose: () => void }) {
   const setApproval = useSetApproval();
   const toast = useToast();
@@ -944,11 +1085,13 @@ function UnapproveModal({ node, onClose }: { node: Node; onClose: () => void }) 
 function NodeDetail({
   node: n,
   deviceApproval,
+  minClient,
   onClose,
   onAction,
 }: {
   node: Node;
   deviceApproval: boolean;
+  minClient?: string;
   onClose: () => void;
   onAction: (kind: NodeAction) => void;
 }) {
@@ -971,7 +1114,7 @@ function NodeDetail({
             </h2>
             <p className="text-xs text-slate-500">{n.fqdn || n.hostname}</p>
             <div className="mt-2">
-              <NodeBadges n={n} deviceApproval={deviceApproval} />
+              <NodeBadges n={n} deviceApproval={deviceApproval} minClient={minClient} />
             </div>
           </div>
           <button onClick={onClose} className="rounded-sm p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800">
@@ -1051,9 +1194,20 @@ function NodeDetail({
                   {n.clientVersion && <span className="ml-1.5 font-mono text-xs text-slate-500">{n.clientVersion}</span>}
                 </span>
                 {n.updateAvailable && <Badge tone="yellow">update available</Badge>}
+                {n.updateAvailable && (
+                  <Button className="px-2 py-0.5 text-xs" onClick={() => onAction("update-client")}>
+                    Update client…
+                  </Button>
+                )}
               </span>
             ) : (
               <span className="text-slate-400">not reported yet (the machine has not connected)</span>
+            )}
+            {clientTooOld(n.clientVersion, minClient) && (
+              <p className="mt-1 text-xs text-red-600 dark:text-red-400">
+                Older than {minClient}, the oldest client this headscale lets connect. It cannot be updated from here:
+                update Tailscale on the machine itself.
+              </p>
             )}
           </DetailRow>
           <DetailRow label="Registered">

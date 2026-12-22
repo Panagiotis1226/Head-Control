@@ -200,7 +200,8 @@ autogroups. Changes accumulate in a draft and are applied in one reviewed save.
 | Policy version history + rollback | ✅ (UI-local) | headscale keeps no history; Head-Control snapshots every observed change |
 | Auth keys / API keys | ✅ | for users or tags; show-once secrets; revoked keys stay listed; self-lockout guard when rotating the UI's own key |
 | OAuth clients | ✅ | scopes and tags; show-once secret with the ready-made token command and the `tskey-client-…?baseURL=` form that joins nodes |
-| Remote client update | ⏳ planned | new in headscale 0.30; planned for the next pre-release |
+| Remote client update | ✅ | "Update client" on a machine with an update; a refusal is shown with headscale's reason. Clients older than Tailscale 1.86 (which headscale 0.30 no longer lets connect) are marked |
+| Bulk actions | ✅ | approve, update client, expire on selected machines — one paced request each, with a result per machine; delete stays single |
 | DNS: nameservers, MagicDNS, split DNS | 👁 display-only | set in headscale's config file; shown as headscale reports them, nothing to mount |
 | DNS: custom records | ✅ | via `dns.extra_records_path` (hot-reloaded, no restart) |
 | Webhooks, config-audit logs w/ diffs, flow logs | ❌ | no server-side support; Head-Control keeps its own audit log of UI actions |

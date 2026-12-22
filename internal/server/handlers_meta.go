@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/panagiotis1226/head-control/internal/config"
 	"github.com/panagiotis1226/head-control/internal/hsclient"
 	"github.com/panagiotis1226/head-control/internal/store"
 )
@@ -42,8 +43,10 @@ func (s *Server) handleMeta(w http.ResponseWriter, r *http.Request) {
 		"publicServerUrl": s.cfg.PublicServerURL,
 		"basePath":        s.cfg.BasePath,
 		"capabilities":    caps,
-		"uiApiKeyId":      hsStatus.KeyID,
-		"uiApiKeyPrefix":  s.hs.APIKeyPrefix(),
+		// Tailscale clients older than this cannot connect to this headscale.
+		"minClientVersion": config.MinTailscaleClient,
+		"uiApiKeyId":       hsStatus.KeyID,
+		"uiApiKeyPrefix":   s.hs.APIKeyPrefix(),
 		// Shown next to "Log out everywhere" so the UI states the real limits.
 		"session": map[string]int64{
 			"idleSeconds": int64(s.cfg.SessionLifetime.Seconds()),

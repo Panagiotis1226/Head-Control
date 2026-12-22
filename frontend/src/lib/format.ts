@@ -105,6 +105,21 @@ export function shortClientVersion(v: string | undefined): string {
   return (v ?? "").split("-")[0];
 }
 
+/**
+ * Whether a Tailscale client is older than the oldest one headscale lets
+ * connect ("1.86"). Unknown versions are not called old.
+ */
+export function clientTooOld(version: string | undefined, min: string | undefined): boolean {
+  const parse = (v: string | undefined) => {
+    const m = /^v?(\d+)\.(\d+)/.exec(v ?? "");
+    return m ? [Number(m[1]), Number(m[2])] : undefined;
+  };
+  const have = parse(version);
+  const need = parse(min);
+  if (!have || !need) return false;
+  return have[0] < need[0] || (have[0] === need[0] && have[1] < need[1]);
+}
+
 /** "12 hours", "7 days", "90 minutes" — a configured duration in plain words. */
 export function durationWords(seconds: number): string {
   const unit = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;

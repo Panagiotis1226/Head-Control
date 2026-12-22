@@ -65,6 +65,10 @@ type Fake struct {
 	AuthRequests map[string]*hsclient.AuthRequest
 	Routes       map[string][]string
 
+	// RemoteUpdates are the nodes, by ID, that allow an update of their
+	// Tailscale client from the server (tailscale set --auto-update).
+	RemoteUpdates map[string]bool
+
 	// Config is the YAML answer of GET /config.
 	Config string
 	// Warnings are the warnings of GET /health.
@@ -237,6 +241,11 @@ type problemOpt func(map[string]any)
 
 func withDetails(details map[string]any) problemOpt {
 	return func(p map[string]any) { p["details"] = details }
+}
+
+// withObject names the object the problem is about.
+func withObject(kind, id, name string) problemOpt {
+	return func(p map[string]any) { p["object"] = map[string]string{"kind": kind, "id": id, "name": name} }
 }
 
 func withField(location, message string) problemOpt {
@@ -1012,8 +1021,16 @@ func (f *Fake) handleNode(w http.ResponseWriter, r *http.Request, id, action str
 		n.Approved = *req.Approved
 
 	case action == "update-client" && method == http.MethodPost:
-		if !n.ConnectedToControl {
-			problem(w, hsclient.CodeUpdateRefused, "The node did not start the update: it is not connected.")
+		reason := ""
+		switch {
+		case !f.RemoteUpdates[n.ID]:
+			reason = "updatesNotAllowed"
+		case !n.ConnectedToControl:
+			reason = "notConnected"
+		}
+		if reason != "" {
+			problem(w, hsclient.CodeUpdateRefused, "The node did not start the update; details.reason says why.",
+				withObject("node", n.ID, n.Name), withDetails(map[string]any{"reason": reason, "clientError": ""}))
 			return
 		}
 		n.UpdateAvailable = false

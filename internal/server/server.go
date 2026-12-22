@@ -190,6 +190,7 @@ func (s *Server) apiRoutes(r chi.Router) {
 		r.Post("/hs/nodes/{id}/expire", s.handleExpireNode)
 		r.Post("/hs/nodes/{id}/routes", s.handleSetRoutes)
 		r.Post("/hs/nodes/{id}/approval", s.handleSetApproval)
+		r.Post("/hs/nodes/{id}/update-client", s.handleUpdateClient)
 		r.Post("/hs/nodes/backfillips", s.handleBackfillIPs)
 		r.Post("/hs/debug/node", s.handleDebugCreateNode)
 

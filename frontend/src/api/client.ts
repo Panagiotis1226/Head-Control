@@ -19,6 +19,8 @@ export class ApiError extends Error {
   /** headscale's detail object for the code, when headscale refused. */
   details?: Record<string, unknown>;
   body?: ApiErrorBody;
+  /** Seconds until headscale's rate limit lets a request through again. */
+  retryAfter?: number;
 
   constructor(status: number, body: ApiErrorBody | null, fallback: string) {
     super(body?.error?.message || fallback);
@@ -95,6 +97,8 @@ export async function api<T>(
     parsed,
     `unexpected ${resp.status} response from the server — check your reverse proxy configuration`,
   );
+  const retryAfter = Number(resp.headers.get("Retry-After"));
+  if (resp.status === 429 && Number.isFinite(retryAfter) && retryAfter > 0) err.retryAfter = retryAfter;
   if (isSessionExpired(err)) sessionExpiredListeners.forEach((fn) => fn());
   throw err;
 }

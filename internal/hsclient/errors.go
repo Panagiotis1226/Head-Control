@@ -212,6 +212,18 @@ func DetailStrings(err error, key string) []string {
 	return out
 }
 
+// DetailString returns one string from a problem's details, such as the
+// reason of update_refused; "" when the problem has none.
+func DetailString(err error, key string) string {
+	he, ok := AsError(err)
+	if !ok {
+		return ""
+	}
+	var out string
+	decodeDetail(he, key, &out)
+	return out
+}
+
 // DetailNodes returns the nodes a problem names, such as those of
 // user_has_nodes.
 func DetailNodes(err error) []NodeRef {

@@ -833,6 +833,86 @@ func TestOAuthClientCreateReturnsSecretOnceAndAuditsWithoutIt(t *testing.T) {
 	}
 }
 
+func TestUpdateClient(t *testing.T) {
+	env := newTestEnv(t, nil)
+	env.login()
+	alice := env.fake.AddUser("alice")
+	ready := env.fake.AddNode(alice, "ready")
+	closed := env.fake.AddNode(alice, "closed")
+	away := env.fake.AddNode(alice, "away")
+	env.fake.Mu.Lock()
+	for _, n := range []*hsclient.Node{ready, closed, away} {
+		n.UpdateAvailable = true
+		n.ConnectedToControl = n != away
+	}
+	env.fake.RemoteUpdates = map[string]bool{ready.ID: true, away.ID: true}
+	env.fake.Mu.Unlock()
+
+	type refusal struct {
+		Error struct {
+			Code    string `json:"code"`
+			Details struct {
+				Reason string `json:"reason"`
+			} `json:"details"`
+		} `json:"error"`
+	}
+
+	// A machine that takes the update: headscale answers with the node.
+	resp := env.do("POST", "/api/hs/nodes/"+ready.ID+"/update-client", nil, true)
+	out := decode[struct {
+		Node hsclient.Node `json:"node"`
+	}](t, resp)
+	if resp.StatusCode != 200 || out.Node.ID != ready.ID || out.Node.UpdateAvailable {
+		t.Fatalf("update started: status %d, %+v", resp.StatusCode, out.Node)
+	}
+
+	// A refusal arrives with headscale's reason, not as "the machine changed".
+	for id, reason := range map[string]string{closed.ID: "updatesNotAllowed", away.ID: "notConnected"} {
+		resp = env.do("POST", "/api/hs/nodes/"+id+"/update-client", nil, true)
+		got := decode[refusal](t, resp)
+		if resp.StatusCode != 409 || got.Error.Code != "update_refused" || got.Error.Details.Reason != reason {
+			t.Errorf("node %s: status %d, %+v; want update_refused/%s", id, resp.StatusCode, got, reason)
+		}
+	}
+	resp = env.do("POST", "/api/hs/nodes/9999/update-client", nil, true)
+	resp.Body.Close()
+	if resp.StatusCode != 404 {
+		t.Errorf("unknown node: got %d, want 404", resp.StatusCode)
+	}
+	resp = env.do("POST", "/api/hs/nodes/"+ready.ID+"/update-client", nil, false)
+	resp.Body.Close()
+	if resp.StatusCode != 403 {
+		t.Errorf("without CSRF token: got %d, want 403", resp.StatusCode)
+	}
+
+	audit := decode[struct {
+		Entries []store.AuditEntry `json:"entries"`
+	}](t, env.do("GET", "/api/audit", nil, false))
+	var started, refused bool
+	for _, e := range audit.Entries {
+		if e.Action != "node.update-client" {
+			continue
+		}
+		if e.TargetID == ready.ID && e.Outcome != "error" && e.CLI == "headscale nodes update-client "+ready.ID {
+			started = true
+		}
+		if e.TargetID == closed.ID && e.Outcome == "error" && e.Error == "update refused: updatesNotAllowed" && e.TargetName == "closed" {
+			refused = true
+		}
+	}
+	if !started || !refused {
+		t.Fatalf("audit entries: started=%t refused=%t: %+v", started, refused, audit.Entries)
+	}
+
+	// The oldest client headscale lets in is part of /api/meta.
+	meta := decode[struct {
+		MinClientVersion string `json:"minClientVersion"`
+	}](t, env.do("GET", "/api/meta", nil, false))
+	if meta.MinClientVersion != config.MinTailscaleClient {
+		t.Fatalf("minClientVersion: got %q", meta.MinClientVersion)
+	}
+}
+
 func TestBasePathServing(t *testing.T) {
 	env := newTestEnv(t, func(c *config.Config) { c.BasePath = "/admin" })
 
