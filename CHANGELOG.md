@@ -6,6 +6,42 @@ All notable changes to Head-Control are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0-alpha.3] — 2026-12-22
+
+Third pre-release for **headscale 0.30**: three places where Head-Control did not yet follow
+headscale 0.30, and the tests with real clients that alpha.2 left open. Built and tested against
+headscale v0.30.0-beta.1; published as `ghcr.io/panagiotis1226/head-control:0.3.0-alpha.3` and
+under `hs-v0.30`.
+
+### Upgrade notes
+- Nothing to do.
+
+### Changed
+- **User names may start with a digit**, as headscale 0.30 allows. The "New user" form applies
+  headscale's own rule (letters and digits of any script, hyphens, dots, underscores, at most one
+  `@`) and says which part of a name is wrong.
+- **ACLs Beta knows `user:*@domain`** — every user with an email address at a domain. It is
+  offered per domain of the known users and taken where headscale takes it (sources and
+  destinations of rules, grants and SSH rules, auto-approvers, node attributes). It is held back
+  where headscale refuses it: group members, tag owners and the source of a test.
+- The start-up warning for `BASE_PATH=/admin` and the docs now say when headscale uses `/admin`:
+  with device approval on (since headscale v0.30.0-beta.1 it answers 404 there otherwise).
+
+### Tested
+With real Tailscale clients (1.106) against headscale v0.30.0-alpha.1; nothing had to be fixed:
+- **SSH check**: an SSH rule with `"action": "check"`, an SSH login from one client to another,
+  the code from the URL the login prints pasted under Registrations. Head-Control showed who
+  wants to reach which machine; after "Approve" the waiting login went through.
+- **OIDC**: a headscale that logs users in through an identity provider (dex). The user appears
+  as OIDC, named by its login, with no Edit (headscale's refusal, `user_managed_by_oidc`, is
+  passed on); delete previews what goes; the machine shows "registered via OIDC" and the filter
+  finds it; ACLs Beta offers the user by email and by `user:*@domain`, and a policy with it does
+  what it says.
+- **Client update**: with updates from the server allowed on the client, headscale passed the
+  request on and the client's own refusal came back in full. A self-built client cannot replace
+  itself, so an update that completes is still **not tested** — the one item left.
+- CI checks the user-name rule and the `user:*@domain` rules against headscale v0.30.0-beta.1.
+
 ## [0.3.0-alpha.2] — 2026-12-22
 
 Second pre-release for **headscale 0.30**: what headscale 0.30 added and alpha.1 did not have yet.
