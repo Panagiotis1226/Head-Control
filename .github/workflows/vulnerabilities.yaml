@@ -1,8 +1,12 @@
 name: Vulnerability scan
 
-# Runs on every pull request and every push to main or dev, and once a week on
-# main, so an advisory published after the last change still shows up. A
-# failed scheduled run is reported to the repository owner by GitHub.
+# Runs on every pull request and every push to main or dev, and once a week,
+# so an advisory published after the last change still shows up. A failed
+# scheduled run is reported to the repository owner by GitHub.
+#
+# GitHub starts scheduled runs from the default branch only. The weekly run
+# therefore also starts the scan of headscale-0.30, the long-lived branch for
+# headscale 0.30, and fails if that scan fails.
 on:
   push:
     branches: [main, dev]
@@ -36,3 +40,36 @@ jobs:
       - name: pnpm audit (packages shipped to the browser)
         run: pnpm audit --prod
         working-directory: frontend
+
+  # headscale-0.30 is scanned by its own copy of this workflow, started here
+  # and waited for. Its code is deliberately not checked out in this job: a
+  # job of the default branch that ran another branch's code could be used to
+  # write to the default branch's caches.
+  headscale-0-30:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write # start the other branch's workflow and read its result
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Scan headscale-0.30 and wait for the result
+        run: |
+          set -euo pipefail
+          started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          gh workflow run vulnerabilities.yaml --ref headscale-0.30
+          id=""
+          for _ in $(seq 1 30); do
+            id=$(gh run list --workflow vulnerabilities.yaml --branch headscale-0.30 \
+              --event workflow_dispatch --created ">=$started" --limit 1 \
+              --json databaseId --jq '.[0].databaseId // empty')
+            [ -n "$id" ] && break
+            sleep 5
+          done
+          if [ -z "$id" ]; then
+            echo "::error::the scan on headscale-0.30 did not start"
+            exit 1
+          fi
+          echo "Scan on headscale-0.30: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$id"
+          gh run watch "$id" --exit-status --interval 20

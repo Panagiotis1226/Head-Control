@@ -43,7 +43,7 @@ With `COOKIE_SECURE=true` (the default) responses carry `Strict-Transport-Securi
 ## Container hardening
 
 Built with a supported Go release; CI fails when the toolchain, a Go module or a shipped frontend
-package has a known vulnerability (`govulncheck`, `pnpm audit`); the same scan runs weekly on `main`.
+package has a known vulnerability (`govulncheck`, `pnpm audit`); the same scan runs weekly, for `main` and for the `headscale-0.30` branch.
 Distroless static image (no shell, no package manager), runs as `nonroot` (uid 65532), works with
 `read_only: true` (all writes go to `/data` or explicitly mounted files, using same-directory temp
 files + atomic rename). No capabilities needed.
