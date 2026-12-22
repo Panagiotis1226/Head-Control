@@ -33,7 +33,9 @@ Tailscale control-plane experience, for your own coordination server.
 - **Honest about limits.** Where headscale has no server-side support (webhooks, user roles,
   tailnet lock, …), the UI says so instead of pretending.
 
-![Head-Control dashboard — fleet overview with health warnings for offline subnet routers](docs/screenshots/dashboard.png)
+![Head-Control dashboard — fleet overview](docs/screenshots/dashboard.png)
+
+![Machines — badges for client updates and clients too old, and bulk actions on the selection](docs/screenshots/machines.png)
 
 > **Compatibility:** Head-Control 0.3 pre-releases need **headscale 0.30** (tested against
 > v0.30.0-beta.1). Headscale 0.29 and older do not have the API this version uses: the UI detects
@@ -54,7 +56,7 @@ docker compose up -d
 ```
 
 Open `http://your-host:8000`, log in with your admin password, done. Put a TLS reverse proxy in
-front for production (`BASE_PATH=/admin` lets it share your headscale domain — see
+front for production (`BASE_PATH=/head-control` lets it share your headscale domain — see
 `deploy/examples/full-stack/` for a complete headscale + Head-Control + Caddy stack).
 
 ### Step-by-step: fresh VPS, ~5 minutes
@@ -131,7 +133,7 @@ misconfiguration fails loudly with an explanation, not silently.
 | `ADMIN_PASSWORD_MIN_LENGTH` | | `0` (off) | Refuse to start when a plaintext `ADMIN_PASSWORD` is shorter than this many characters. Cannot check `ADMIN_PASSWORD_HASH` |
 | `PUBLIC_SERVER_URL` | | `HEADSCALE_URL` | Client-facing URL used in copyable `tailscale up` commands |
 | `LISTEN_ADDR` | | `:8000` | Bind address |
-| `BASE_PATH` | | `/` | Serve under a sub-path (e.g. `/admin`) — runtime, no rebuild |
+| `BASE_PATH` | | `/` | Serve under a sub-path (e.g. `/head-control`) — runtime, no rebuild. Not `/admin` on headscale's own domain: headscale 0.30 serves a page there |
 | `DATA_DIR` | | `/data` | SQLite (sessions, audit log, policy history) |
 | `COOKIE_SECURE` | | `true` | Set `false` only for plain-HTTP LAN use |
 | `SESSION_LIFETIME` | | `12h` | A session ends after this long without use (each use extends it) |
@@ -163,7 +165,7 @@ diff and rollback (the newest 200 versions are kept). Rollback loads a version i
 nothing applies without validation. If the policy changed since you opened the editor, saving
 asks before overwriting instead of silently replacing the other change.
 
-![ACL editor in database mode with version history and policy hints](docs/screenshots/acl-editor.png)
+![ACL editor in database mode with version history](docs/screenshots/acl-editor.png)
 
 ### ACLs Beta (structured editor)
 
@@ -171,9 +173,12 @@ asks before overwriting instead of silently replacing the other change.
 rules (sources → destinations, protocol, ports) with an enable switch, plus tables for groups, tag
 owners and hosts. Below the rules, collapsible sections cover the rest of the policy: grants
 (including app capabilities such as Taildrive and `via` routing), SSH rules, node attributes,
-auto-approved routes and exit nodes, policy tests and SSH tests, and `randomizeClientPort`.
-Pickers suggest users, groups, tags (flagging tags assigned to devices but not declared), hosts and
-autogroups. Changes accumulate in a draft and are applied in one reviewed save.
+auto-approved routes and exit nodes, policy tests and SSH tests, the DERP map and
+`randomizeClientPort`. Pickers suggest users, groups, tags (flagging tags assigned to devices but
+not declared), hosts and autogroups. Changes accumulate in a draft and are applied in one reviewed
+save.
+
+![ACLs Beta — rules, grants, tests and the DERP map as forms](docs/screenshots/acls-beta.png)
 
 - Rule **names, descriptions and the disabled state are UI-local** — headscale's format has none —
   and live in Head-Control's database. A disabled rule is removed from the live policy and restored
@@ -185,6 +190,11 @@ autogroups. Changes accumulate in a draft and are applied in one reviewed save.
   the newer version.
 
 ## Feature parity vs. the Tailscale admin console
+
+| | |
+|---|---|
+| ![Creating an OAuth client with scopes and tags](docs/screenshots/oauth-client.png) | ![Headscale's configuration with its documentation](docs/screenshots/headscale-config.png) |
+| OAuth clients: scopes per area, tags, the secret shown once | Settings → Headscale: the running configuration, searchable |
 
 | Tailscale console | Head-Control | Notes |
 |---|---|---|

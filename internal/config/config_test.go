@@ -142,3 +142,16 @@ func TestPlainHTTPWarning(t *testing.T) {
 		}
 	}
 }
+
+func TestBasePathWarning(t *testing.T) {
+	for _, p := range []string{"", "/head-control", "/ui", "/administration", "/x/admin"} {
+		if w := basePathWarning(p); w != "" {
+			t.Errorf("%q: unexpected warning %q", p, w)
+		}
+	}
+	for _, p := range []string{"/admin", "/admin/ui"} {
+		if w := basePathWarning(p); w == "" {
+			t.Errorf("%q: expected a warning", p)
+		}
+	}
+}

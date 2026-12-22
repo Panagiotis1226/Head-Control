@@ -32,7 +32,7 @@ services:
 
       # -- common options --
       # PUBLIC_SERVER_URL: https://headscale.example.com  # URL shown in copyable `tailscale up` commands
-      # BASE_PATH: /admin              # serve the UI under a sub-path
+      # BASE_PATH: /head-control       # serve the UI under a sub-path (not /admin: headscale 0.30 uses it)
       # COOKIE_SECURE: "false"         # only for plain-HTTP LAN use
       # TRUSTED_PROXIES: 172.18.0.0/16 # your reverse proxy's address/network, so login limits apply per visitor
 

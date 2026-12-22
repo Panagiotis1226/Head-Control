@@ -44,8 +44,13 @@ Terminate TLS in front of Head-Control. Two common shapes:
 
 - **Own subdomain** — proxy `admin.example.com` → `head-control:8000`. No extra config.
 - **Same domain as headscale** — serve the UI under a path on the headscale domain:
-  set `BASE_PATH=/admin` and route `/admin*` → `head-control:8000`, everything else → headscale.
-  See `deploy/examples/full-stack/` for a complete compose with Caddy.
+  set `BASE_PATH=/head-control` and route `/head-control*` → `head-control:8000`, everything else
+  → headscale. See `deploy/examples/full-stack/` for a complete compose with Caddy.
+
+  Do not use `/admin` for this. Headscale 0.30 serves a page of its own at `/admin`: it is where a
+  device that waits for device approval (`node.device_approval`) is sent, and it tells the person
+  what happens next. With the UI at `/admin` they would get the
+  Head-Control login instead. Head-Control logs a warning at start when `BASE_PATH` is `/admin`.
 
 Head-Control only ever talks to headscale server-side, so there is **no CORS to configure** —
 ever — regardless of which shape you pick.
@@ -82,7 +87,10 @@ another policy.
    `DOCKER_CONTAINER_NAME` from the environment, and the `config.yaml` and Docker socket mounts
    (and the docker-socket-proxy service, if you ran one). Head-Control starts with them set, but
    logs a warning for each.
-3. Head-Control's own data (`/data`) carries over unchanged.
+3. If Head-Control shares headscale's domain under `/admin` (the full-stack example before 0.3
+   did), move it: set `BASE_PATH=/head-control` and change the path in the reverse proxy to match.
+   Headscale 0.30 uses `/admin` itself. You may have to log in again at the new path.
+4. Head-Control's own data (`/data`) carries over unchanged.
 
 ## 4. Upgrades
 
@@ -111,7 +119,7 @@ line for headscale 0.29.
   older than v0.1.1. Fix once: `docker run --rm -v <volume-name>:/data alpine chown 65532:65532 /data`
   (find the volume name with `docker volume ls`), then `docker compose up -d --force-recreate`.
 - **UI unreachable behind proxy at a sub-path** — set `BASE_PATH` to the same path the proxy strips
-  or forwards (Head-Control expects the prefix to still be present, e.g. `/admin/api/...`).
+  or forwards (Head-Control expects the prefix to still be present, e.g. `/head-control/api/...`).
 - **Plain-HTTP LAN use** — set `COOKIE_SECURE=false` or the session cookie will be dropped.
 - **"TRUSTED_PROXIES is not set" in the log, or logins rate-limited for everyone at once** — behind
   a reverse proxy every request reaches Head-Control from the proxy's address. Set

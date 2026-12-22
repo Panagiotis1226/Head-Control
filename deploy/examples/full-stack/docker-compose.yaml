@@ -1,6 +1,9 @@
 # Full-stack example: headscale 0.30 (pre-release) + Head-Control + Caddy on ONE origin.
-# Caddy serves headscale at / and the UI at /admin — same-origin, zero CORS,
-# automatic HTTPS. Replace example.com and the email below.
+# Caddy serves headscale at / and the UI at /head-control — same-origin, zero
+# CORS, automatic HTTPS. Replace example.com and the email below.
+#
+# The UI is not at /admin, as it was in this example before Head-Control 0.3:
+# headscale 0.30 serves a page of its own at /admin.
 #
 # Headscale runs with policy.mode: database so ACL editing works over the API
 # with no file mounts (see ../file-mode/ for the file-mode variant).
@@ -22,7 +25,7 @@ services:
       PUBLIC_SERVER_URL: https://headscale.example.com
       HEADSCALE_API_KEY: ${HEADSCALE_API_KEY:?run `docker compose exec headscale headscale api keys create` first}
       ADMIN_PASSWORD_HASH: ${ADMIN_PASSWORD_HASH:?generate with `docker run --rm -i ghcr.io/panagiotis1226/head-control:hs-v0.30 hash-password`}
-      BASE_PATH: /admin
+      BASE_PATH: /head-control
       # Caddy is the only thing that reaches Head-Control (no published port), so
       # its X-Forwarded-For is trusted: login limits then apply per visitor.
       # Must match the subnet under "networks" below.
