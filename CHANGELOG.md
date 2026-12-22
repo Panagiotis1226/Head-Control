@@ -6,6 +6,26 @@ All notable changes to Head-Control are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0-alpha.5] — 2026-12-22
+
+Fifth pre-release for **headscale 0.30**: a new licence, no change to the program. Built and
+tested against headscale v0.30.0-beta.1; published as
+`ghcr.io/panagiotis1226/head-control:0.3.0-alpha.5` and under `hs-v0.30`.
+
+### Upgrade notes
+- Nothing to do.
+
+### Licence
+- **Head-Control is now open source under the GNU AGPL version 3**, instead of MIT with the
+  Commons Clause. It stays free to use, change and self-host, personally or in a company. New:
+  whoever offers a changed version to others, including as a hosted service, has to give them its
+  source under the same licence; and selling is no longer forbidden. Releases up to 0.3.0-alpha.4
+  keep the licence they were published under.
+
+### Docs
+- The README asks for testers and says what to try, points out the similarly named HeadControl
+  project, and states the AI authorship together with what stands behind a release.
+
 ## [0.3.0-alpha.4] — 2026-12-22
 
 Fourth pre-release for **headscale 0.30**: the results of a security review of this branch. It
