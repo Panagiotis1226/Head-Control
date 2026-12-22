@@ -125,6 +125,15 @@ export interface ApiKey {
   removal: string | null;
 }
 
+/** A tag a machine has or the policy in force defines. */
+export interface Tag {
+  tag: string;
+  /** In tagOwners of the policy in force. */
+  inPolicy: boolean;
+  nodeCount: number;
+  nodes: NodeRef[];
+}
+
 /**
  * A client of headscale's Tailscale-compatible API: an ID and a secret that
  * a program trades for short-lived tokens with the client's scopes and tags.

@@ -28,6 +28,7 @@ import type {
   PolicyModelSaveResult,
   PolicyState,
   PolicyVersion,
+  Tag,
   User,
 } from "./types";
 
@@ -82,7 +83,9 @@ export const useAuthKeys = () =>
   useQuery({
     queryKey: ["authkeys"],
     queryFn: () =>
-      get<{ authKeys: AuthKey[]; labels: Record<string, string> | null }>("/api/hs/authkeys"),
+      get<{ authKeys: AuthKey[]; labels: Record<string, string> | null; onHeadscale030Since: string | null }>(
+        "/api/hs/authkeys",
+      ),
     refetchInterval: 60_000,
   });
 
@@ -90,8 +93,18 @@ export const useApiKeys = () =>
   useQuery({
     queryKey: ["apikeys"],
     queryFn: () =>
-      get<{ apiKeys: ApiKey[]; uiApiKeyId: string; uiApiKeyPrefix: string }>("/api/hs/apikeys"),
+      get<{ apiKeys: ApiKey[]; uiApiKeyId: string; uiApiKeyPrefix: string; onHeadscale030Since: string | null }>(
+        "/api/hs/apikeys",
+      ),
     refetchInterval: 60_000,
+  });
+
+/** Every tag a machine has or the policy in force defines, with its machines. */
+export const useTags = (enabled = true) =>
+  useQuery({
+    queryKey: ["tags"],
+    queryFn: async () => (await get<{ tags: Tag[] }>("/api/hs/tags")).tags,
+    enabled,
   });
 
 /** OAuth clients, and the scopes this headscale knows (for the create form). */
@@ -322,7 +335,7 @@ export const useSetKeyLabel = () =>
 
 // API keys
 export const useCreateApiKey = () =>
-  useInvalidating([["apikeys"], ["overview"]], (v: { expiry?: string }) =>
+  useInvalidating([["apikeys"], ["overview"]], (v: { expiry?: string; userId?: string }) =>
     post<{ apiKey: ApiKey }>("/api/hs/apikeys", v),
   );
 

@@ -913,6 +913,83 @@ func TestUpdateClient(t *testing.T) {
 	}
 }
 
+func TestTagsOverview(t *testing.T) {
+	env := newTestEnv(t, nil)
+	env.login()
+	env.fake.Policy = `{"tagOwners": {"tag:ci": ["autogroup:member"]}}`
+	alice := env.fake.AddUser("alice")
+	web := env.fake.AddNode(alice, "web-1")
+	env.fake.Mu.Lock()
+	web.Owner = hsclient.Owner{Tags: []string{"tag:web"}}
+	env.fake.Mu.Unlock()
+
+	out := decode[struct {
+		Tags []hsclient.Tag `json:"tags"`
+	}](t, env.do("GET", "/api/hs/tags", nil, false))
+	got := map[string]hsclient.Tag{}
+	for _, tag := range out.Tags {
+		got[tag.Tag] = tag
+	}
+	// A tag the policy defines but no machine has, and one a machine has
+	// that the policy does not define.
+	if ci, ok := got["tag:ci"]; !ok || !ci.InPolicy || ci.NodeCount != 0 {
+		t.Errorf("tag:ci: %+v (present %t)", ci, ok)
+	}
+	if w, ok := got["tag:web"]; !ok || w.InPolicy || w.NodeCount != 1 || len(w.Nodes) != 1 || w.Nodes[0].Name != "web-1" {
+		t.Errorf("tag:web: %+v (present %t)", w, ok)
+	}
+}
+
+func TestAPIKeyOwnerAndFirstSeen(t *testing.T) {
+	env := newTestEnv(t, nil)
+	env.login()
+	alice := env.fake.AddUser("alice")
+	type keyList struct {
+		APIKeys []hsclient.APIKey `json:"apiKeys"`
+		Since   *time.Time        `json:"onHeadscale030Since"`
+	}
+
+	// The first list records when headscale 0.30 was first reached; later
+	// lists, of either kind of key, report the same time.
+	before := time.Now().Add(-2 * time.Second)
+	first := decode[keyList](t, env.do("GET", "/api/hs/apikeys", nil, false))
+	if first.Since == nil || first.Since.Before(before) || first.Since.After(time.Now().Add(time.Second)) {
+		t.Fatalf("onHeadscale030Since: %v", first.Since)
+	}
+	again := decode[keyList](t, env.do("GET", "/api/hs/authkeys", nil, false))
+	if again.Since == nil || !again.Since.Equal(*first.Since) {
+		t.Fatalf("the time moved: %v then %v", first.Since, again.Since)
+	}
+
+	// A key with an owner: headscale records the user, the history names it.
+	resp := env.do("POST", "/api/hs/apikeys", map[string]any{"userId": alice.ID}, true)
+	created := decode[struct {
+		APIKey hsclient.APIKey `json:"apiKey"`
+	}](t, resp)
+	if resp.StatusCode != 200 || created.APIKey.Owner == nil || created.APIKey.Owner.User == nil || created.APIKey.Owner.User.Name != "alice" {
+		t.Fatalf("key with owner: status %d, %+v", resp.StatusCode, created.APIKey)
+	}
+	audit := decode[struct {
+		Entries []store.AuditEntry `json:"entries"`
+	}](t, env.do("GET", "/api/audit", nil, false))
+	found := false
+	for _, e := range audit.Entries {
+		if e.Action == "apikey.create" && e.TargetID == created.APIKey.ID {
+			found = strings.HasSuffix(e.CLI, " --user alice") && strings.HasSuffix(e.Summary, ", owner alice")
+		}
+	}
+	if !found {
+		t.Fatalf("audit entry for the owned key: %+v", audit.Entries)
+	}
+
+	// An owner headscale does not know is its refusal, not a key without one.
+	resp = env.do("POST", "/api/hs/apikeys", map[string]any{"userId": "9999"}, true)
+	resp.Body.Close()
+	if resp.StatusCode == 200 {
+		t.Fatal("a key for an unknown user was created")
+	}
+}
+
 func TestBasePathServing(t *testing.T) {
 	env := newTestEnv(t, func(c *config.Config) { c.BasePath = "/admin" })
 

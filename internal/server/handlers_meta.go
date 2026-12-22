@@ -35,6 +35,11 @@ func (s *Server) handleMeta(w http.ResponseWriter, r *http.Request) {
 		proxyHint = *p
 	}
 
+	if hsStatus.APIKeyValid {
+		// Remember when headscale 0.30 was first reached (see firstSeen030).
+		s.firstSeen030()
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"proxyHint":       proxyHint,
 		"version":         Version,
@@ -53,6 +58,17 @@ func (s *Server) handleMeta(w http.ResponseWriter, r *http.Request) {
 			"maxSeconds":  int64(s.cfg.SessionMaxLifetime.Seconds()),
 		},
 	})
+}
+
+// handleListTags returns every tag a machine has or the policy in force
+// defines, with the machines that have it.
+func (s *Server) handleListTags(w http.ResponseWriter, r *http.Request) {
+	tags, err := s.hs.ListTags(r.Context(), "")
+	if err != nil {
+		writeUpstreamErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"tags": tags})
 }
 
 // handleOverview aggregates dashboard counts in one round trip.

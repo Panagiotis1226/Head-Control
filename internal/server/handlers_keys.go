@@ -25,7 +25,36 @@ func (s *Server) handleListAuthKeys(w http.ResponseWriter, r *http.Request) {
 	// 0.30 carry a description in headscale itself; labels remain for keys
 	// made before, and because a description cannot be changed later.
 	labels, _ := s.st.KeyLabels()
-	writeJSON(w, http.StatusOK, map[string]any{"authKeys": keys, "labels": labels})
+	writeJSON(w, http.StatusOK, map[string]any{"authKeys": keys, "labels": labels, "onHeadscale030Since": s.firstSeen030()})
+}
+
+// kvFirstSeen030 holds when this installation first reached a headscale
+// with API v0, as RFC 3339.
+const kvFirstSeen030 = "headscale_030_first_seen"
+
+// firstSeen030 returns when this Head-Control first reached headscale 0.30,
+// and records "now" the first time it is asked after a successful call.
+//
+// Keys made by an older headscale work in 0.30 and 0.31 but stop in 0.32
+// unless they were used once in between. Headscale does not say which keys
+// those are. A key made before this time and not used since might be one;
+// a key made or used after it is not. The time is at or after the real
+// upgrade, so the hint can name a key that is fine but never misses one.
+func (s *Server) firstSeen030() *time.Time {
+	raw, err := s.st.GetKV(kvFirstSeen030)
+	if err != nil {
+		return nil
+	}
+	if raw != "" {
+		if t, err := time.Parse(time.RFC3339, raw); err == nil {
+			return &t
+		}
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	if err := s.st.SetKV(kvFirstSeen030, now.Format(time.RFC3339)); err != nil {
+		return nil
+	}
+	return &now
 }
 
 // maxKeyDescription is headscale's limit for an auth key's description.
@@ -150,15 +179,19 @@ func (s *Server) handleListAPIKeys(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"apiKeys":        keys,
-		"uiApiKeyId":     s.ownKeyID(r),
-		"uiApiKeyPrefix": s.hs.APIKeyPrefix(),
+		"apiKeys":             keys,
+		"uiApiKeyId":          s.ownKeyID(r),
+		"uiApiKeyPrefix":      s.hs.APIKeyPrefix(),
+		"onHeadscale030Since": s.firstSeen030(),
 	})
 }
 
 func (s *Server) handleCreateAPIKey(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Expiry *time.Time `json:"expiry,omitempty"`
+		// UserID records a user as the key's owner. The owner does not limit
+		// the key; headscale deletes the key with that user.
+		UserID string `json:"userId,omitempty"`
 	}
 	if !decodeBody(w, r, &req) {
 		return
@@ -172,15 +205,25 @@ func (s *Server) handleCreateAPIKey(w http.ResponseWriter, r *http.Request) {
 		}
 		exp = *req.Expiry
 	}
-	key, err := s.hs.CreateAPIKey(r.Context(), exp, "")
 	cli := "headscale api keys create --expiry " + exp.UTC().Format(time.RFC3339)
+	summary := "expires " + exp.UTC().Format(time.RFC3339)
+	if req.UserID != "" {
+		// The history names the owner; the ID alone says little later on.
+		owner := req.UserID
+		if u, err := s.hs.GetUser(r.Context(), req.UserID); err == nil {
+			owner = u.Name
+		}
+		cli += " --user " + shq(owner)
+		summary += ", owner " + owner
+	}
+	key, err := s.hs.CreateAPIKey(r.Context(), exp, req.UserID)
 	if err != nil {
 		s.audit(store.AuditEntry{Action: "apikey.create", Outcome: "error", Error: err.Error(), CLI: cli})
 		writeUpstreamErr(w, err)
 		return
 	}
 	s.audit(store.AuditEntry{Action: "apikey.create", TargetType: "apikey", TargetID: key.ID, TargetName: key.Prefix,
-		Summary: "expires " + exp.UTC().Format(time.RFC3339), CLI: cli})
+		Summary: summary, CLI: cli})
 	// The secret (key.Key) is shown once by the UI; never persisted here.
 	writeJSON(w, http.StatusOK, map[string]any{"apiKey": key})
 }

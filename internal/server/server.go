@@ -200,6 +200,8 @@ func (s *Server) apiRoutes(r chi.Router) {
 		r.Post("/hs/auth/reject", s.handleAuthReject)
 		r.Get("/handoffs", s.handleListHandoffs)
 
+		r.Get("/hs/tags", s.handleListTags)
+
 		r.Get("/hs/authkeys", s.handleListAuthKeys)
 		r.Post("/hs/authkeys", s.handleCreateAuthKey)
 		r.Delete("/hs/authkeys/{id}", s.handleRevokeAuthKey)

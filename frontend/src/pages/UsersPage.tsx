@@ -1,6 +1,7 @@
 // Users: table with avatars, provider badges and machine counts, plus
 // create / edit / delete flows with policy-awareness warnings. Deleting shows
-// what headscale would remove before anything is removed.
+// what headscale would remove before anything is removed. A click on a user
+// opens what belongs to it: machines, auth keys, API keys (UserDetail.tsx).
 
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
@@ -37,6 +38,7 @@ import {
   useToast,
 } from "../components/ui";
 import { relativeTime, userLabel } from "../lib/format";
+import { UserDetail } from "./UserDetail";
 
 // Starts with a letter; letters/digits/hyphens/dots/underscores; at most one
 // optional @domain suffix. Length checked separately (≥2).
@@ -55,6 +57,9 @@ export function UsersPage() {
     | { kind: "delete"; user: User }
     | null
   >(null);
+  // The user whose drawer is open, by ID so the drawer follows fresh data.
+  const [detailId, setDetailId] = useState<string | null>(null);
+  const detail = (users ?? []).find((u) => u.id === detailId);
 
   return (
     <>
@@ -102,7 +107,8 @@ export function UsersPage() {
             <UserRow
               key={u.id}
               user={u}
-              onMachines={() => navigate("/machines")}
+              onOpen={() => setDetailId(u.id)}
+              onMachines={() => navigate(`/machines?user=${encodeURIComponent(userLabel(u))}`)}
               onAction={(kind) => setModal({ kind, user: u })}
             />
           ))}
@@ -116,6 +122,15 @@ export function UsersPage() {
         </CapabilityNotice>
       </div>
 
+      {detail && (
+        <UserDetail
+          user={detail}
+          isOidc={isOidcUser(detail)}
+          onClose={() => setDetailId(null)}
+          onEdit={() => setModal({ kind: "edit", user: detail })}
+          onDelete={() => setModal({ kind: "delete", user: detail })}
+        />
+      )}
       {modal?.kind === "create" && <CreateUserModal onClose={() => setModal(null)} />}
       {modal?.kind === "edit" && <EditUserModal user={modal.user} onClose={() => setModal(null)} />}
       {modal?.kind === "delete" && <DeleteUserModal user={modal.user} onClose={() => setModal(null)} />}
@@ -154,10 +169,12 @@ function Avatar({ user }: { user: User }) {
 
 function UserRow({
   user: u,
+  onOpen,
   onMachines,
   onAction,
 }: {
   user: User;
+  onOpen: () => void;
   onMachines: () => void;
   onAction: (kind: "edit" | "delete") => void;
 }) {
@@ -168,9 +185,13 @@ function UserRow({
           <Avatar user={u} />
           <span>
             <span className="flex items-center gap-1.5">
-              <span className="font-medium text-slate-900 dark:text-slate-100">
+              <button
+                onClick={onOpen}
+                title="Machines and keys of this user"
+                className="font-medium text-slate-900 hover:underline dark:text-slate-100"
+              >
                 {userLabel(u)}
-              </span>
+              </button>
               {!u.name && <Badge tone="yellow">unnamed (OIDC)</Badge>}
             </span>
             {u.displayName && u.displayName !== u.name && (
@@ -204,7 +225,7 @@ function UserRow({
       <Td>
         <button
           onClick={onMachines}
-          title="View machines"
+          title="Show this user's machines on the Machines page"
           className="text-slate-700 hover:underline dark:text-slate-300"
         >
           {u.nodeCount}

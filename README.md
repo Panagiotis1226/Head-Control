@@ -194,11 +194,12 @@ autogroups. Changes accumulate in a draft and are applied in one reviewed save.
 | Auto-approvers | ✅ | via policy; cross-referenced on the Routes page |
 | Device approval | ✅ | when headscale runs with `node.device_approval`: who waits, approve, take back; auth keys can be "preapproved" |
 | Interactive registrations, SSH checks | ⚠️ by code | headscale has **no list of waiting requests** — the code the device shows is pasted in and looked up, then registered, approved or rejected |
-| Users: create, edit, delete | ✅ | delete previews what goes; roles/invites/suspend/SCIM don't exist in headscale |
+| Users: create, edit, delete | ✅ | delete previews what goes; a click on a user shows its machines, auth keys and API keys; roles/invites/suspend/SCIM don't exist in headscale |
+| Tags overview | ✅ | every tag a machine has or the policy defines, as headscale reports them; tags on machines that the policy no longer defines are pointed out |
 | ACL editor + syntax check + tests | ✅ | server-side validation incl. `tests`/`sshTests` |
 | Visual ACL editor (rules, groups, tags, hosts, grants, SSH, node attributes, auto-approvers, tests) | ✅ beta | comment-preserving HuJSON patching; rule names/disable are UI-local |
 | Policy version history + rollback | ✅ (UI-local) | headscale keeps no history; Head-Control snapshots every observed change |
-| Auth keys / API keys | ✅ | for users or tags; show-once secrets; revoked keys stay listed; self-lockout guard when rotating the UI's own key |
+| Auth keys / API keys | ✅ | for users or tags; show-once secrets; revoked keys stay listed; an API key can record an owner; self-lockout guard when rotating the UI's own key; keys that headscale 0.32 may refuse are marked |
 | OAuth clients | ✅ | scopes and tags; show-once secret with the ready-made token command and the `tskey-client-…?baseURL=` form that joins nodes |
 | Remote client update | ✅ | "Update client" on a machine with an update; a refusal is shown with headscale's reason. Clients older than Tailscale 1.86 (which headscale 0.30 no longer lets connect) are marked |
 | Bulk actions | ✅ | approve, update client, expire on selected machines — one paced request each, with a result per machine; delete stays single |

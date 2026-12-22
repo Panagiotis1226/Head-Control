@@ -50,6 +50,7 @@ import {
   userLabel,
 } from "../lib/format";
 import { BulkBar, BulkModal, updateRefusedText, type BulkAction } from "./MachinesBulk";
+import { TagsOverviewModal } from "./TagsOverview";
 
 // A node name is a DNS label: lowercase letters, digits and hyphens, not at
 // either end, at most 63 characters.
@@ -144,10 +145,15 @@ export function MachinesPage() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const [search, setSearch] = useState("");
-  // The dashboard links here with ?approval=pending to show who waits.
-  const [filters, setFilters] = useState<Filter[]>(() =>
-    searchParams.get("approval") === "pending" ? [{ kind: "state", value: "pending-approval" }] : [],
-  );
+  // The dashboard links here with ?approval=pending to show who waits, the
+  // Users page with ?user=<name> to show one user's machines.
+  const [filters, setFilters] = useState<Filter[]>(() => {
+    const initial: Filter[] = [];
+    if (searchParams.get("approval") === "pending") initial.push({ kind: "state", value: "pending-approval" });
+    const user = searchParams.get("user");
+    if (user) initial.push({ kind: "user", value: user });
+    return initial;
+  });
   const [modal, setModal] = useState<
     | { kind: "rename"; node: Node }
     | { kind: "tags"; node: Node }
@@ -157,6 +163,7 @@ export function MachinesPage() {
     | { kind: "update-client"; node: Node }
     | { kind: "delete"; node: Node }
     | { kind: "bulk"; action: BulkAction; nodes: Node[] }
+    | { kind: "tags-overview" }
     | { kind: "add" }
     | null
   >(null);
@@ -227,9 +234,12 @@ export function MachinesPage() {
             : undefined
         }
         actions={
-          <Button variant="primary" onClick={() => setModal({ kind: "add" })}>
-            + Add device
-          </Button>
+          <>
+            <Button onClick={() => setModal({ kind: "tags-overview" })}>Tags</Button>
+            <Button variant="primary" onClick={() => setModal({ kind: "add" })}>
+              + Add device
+            </Button>
+          </>
         }
       />
 
@@ -336,6 +346,16 @@ export function MachinesPage() {
             setSelected((cur) => new Set([...cur].filter((id) => !doneIds.includes(id))));
             setModal(null);
           }}
+        />
+      )}
+      {modal?.kind === "tags-overview" && (
+        <TagsOverviewModal
+          onFilter={(tag) => {
+            setFilters([{ kind: "tag", value: tag }]);
+            setSearch("");
+            setModal(null);
+          }}
+          onClose={() => setModal(null)}
         />
       )}
       {modal?.kind === "add" && (

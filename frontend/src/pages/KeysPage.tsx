@@ -32,11 +32,41 @@ import {
 } from "../components/common";
 import { Badge, Button, Card, Checkbox, EmptyState, Field, Input, Modal, RowMenu, Select, Table, Td, Th, useToast } from "../components/ui";
 import { DAY, absoluteTime, expiresWithin, ownerLabel, relativeTime, userLabel } from "../lib/format";
+import { mayStopIn032 } from "../lib/keys";
 import { OAuthClientsTab } from "./OAuthClientsTab";
 import { badTagIn, splitTags } from "./oauthScopes";
 
 /** headscale's limit for an auth key's description. */
 const MAX_DESCRIPTION = 50;
+
+/** Marks a key that headscale 0.32 may refuse (see lib/keys.ts). */
+function OldKeyBadge() {
+  return (
+    <span className="mt-0.5 block">
+      <Badge
+        tone="yellow"
+        title="Made before this Head-Control first saw headscale 0.30 and not used since. If an older headscale made it, headscale 0.32 will refuse it unless it is used once before."
+      >
+        use before 0.32
+      </Badge>
+    </span>
+  );
+}
+
+function OldKeyNote({ count, since }: { count: number; since: string | null | undefined }) {
+  if (count === 0 || !since) return null;
+  return (
+    <div className="mt-3 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs leading-relaxed text-amber-900 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-200">
+      <strong>
+        {count} key{count === 1 ? "" : "s"} marked “use before 0.32”.
+      </strong>{" "}
+      Keys made by a headscale older than 0.30 work on 0.30 and 0.31, but headscale 0.32 refuses those that were
+      not used once in between. Headscale does not say which keys are old, so this marks every working key made
+      before {absoluteTime(since)} (when this Head-Control first reached headscale 0.30) that was not used since.
+      For each one you still need: use it once, or make a new key. A key made on headscale 0.30 can be ignored.
+    </div>
+  );
+}
 
 export function KeysPage() {
   const [tab, setTab] = useState<"auth" | "api" | "oauth">("auth");
@@ -114,6 +144,8 @@ function AuthKeysTab() {
 
   const keys = data?.authKeys ?? [];
   const labels = data?.labels ?? {};
+  const since = data?.onHeadscale030Since;
+  const old = (k: AuthKey) => mayStopIn032({ state: k.state, created: k.created, lastUsed: k.firstUsed }, since);
 
   const filtered = useMemo(
     () =>
@@ -190,6 +222,7 @@ function AuthKeysTab() {
                   key={k.id}
                   authKey={k}
                   label={labels[k.id]}
+                  old={old(k)}
                   onAction={(kind) => setModal({ kind, authKey: k })}
                 />
               ))
@@ -199,6 +232,7 @@ function AuthKeysTab() {
             Headscale stores only a hash of each key, so listings show its prefix. A revoked, used or expired key
             stays listed until headscale removes it.
           </p>
+          <OldKeyNote count={keys.filter(old).length} since={since} />
         </>
       )}
 
@@ -257,10 +291,13 @@ function AuthKeysTab() {
 function AuthKeyRow({
   authKey: k,
   label,
+  old,
   onAction,
 }: {
   authKey: AuthKey;
   label?: string;
+  /** headscale 0.32 may refuse it. */
+  old: boolean;
   onAction: (kind: "label" | "revoke") => void;
 }) {
   const works = k.state === "valid";
@@ -310,6 +347,7 @@ function AuthKeyRow({
           </span>
         )}
         {!works && <RemovalNote removal={k.removal} />}
+        {old && <OldKeyBadge />}
       </Td>
       <Td>
         <span className="text-xs text-slate-500">{relativeTime(k.created)}</span>
@@ -585,6 +623,11 @@ function ApiKeysTab({ onOpenOAuth }: { onOpenOAuth: () => void }) {
   const keys = data?.apiKeys ?? [];
   // The key in use is recognised by the ID headscale reports for it.
   const uiKeyId = data?.uiApiKeyId ?? "";
+  const since = data?.onHeadscale030Since;
+  // The key this UI uses is in use by definition; headscale writes "last
+  // seen" at most once a minute, so its time can lag behind.
+  const old = (k: ApiKey) =>
+    k.id !== uiKeyId && mayStopIn032({ state: k.state, created: k.created, lastUsed: k.lastSeen }, since);
 
   const doRevoke = (key: ApiKey, confirmSelfLockout: boolean) =>
     revoke.mutate(
@@ -649,6 +692,7 @@ function ApiKeysTab({ onOpenOAuth }: { onOpenOAuth: () => void }) {
                 <Td>
                   <StateBadge state={k.state} />
                   {!works && <RemovalNote removal={k.removal} />}
+                  {old(k) && <OldKeyBadge />}
                 </Td>
                 <Td>
                   <span className="text-xs text-slate-500">{relativeTime(k.created)}</span>
@@ -662,7 +706,9 @@ function ApiKeysTab({ onOpenOAuth }: { onOpenOAuth: () => void }) {
                   </span>
                 </Td>
                 <Td>
-                  <span className="text-xs text-slate-500">{relativeTime(k.lastSeen)}</span>
+                  <span className="text-xs text-slate-500" title={absoluteTime(k.lastSeen)}>
+                    {k.lastSeen ? relativeTime(k.lastSeen) : "never"}
+                  </span>
                 </Td>
                 <Td>
                   {works && (
@@ -682,6 +728,7 @@ function ApiKeysTab({ onOpenOAuth }: { onOpenOAuth: () => void }) {
           })}
         </Table>
       )}
+      <OldKeyNote count={keys.filter(old).length} since={since} />
 
       <Card title="Rotate a key" className="mt-6">
         <ol className="list-decimal space-y-3 pl-5 text-sm text-slate-600 dark:text-slate-300">
@@ -756,9 +803,12 @@ function ApiKeysTab({ onOpenOAuth }: { onOpenOAuth: () => void }) {
 function CreateApiKeyModal({ onClose }: { onClose: () => void }) {
   const [preset, setPreset] = useState("90");
   const [customAt, setCustomAt] = useState("");
+  const [ownerId, setOwnerId] = useState("");
   const [secret, setSecret] = useState("");
+  const { data: users } = useUsers();
   const create = useCreateApiKey();
   const toast = useToast();
+  const owner = (users ?? []).find((u) => u.id === ownerId);
 
   if (secret) {
     return (
@@ -799,6 +849,19 @@ function CreateApiKeyModal({ onClose }: { onClose: () => void }) {
             />
           </Field>
         )}
+        <Field
+          label="Owner (optional)"
+          hint="Only a record of whose key this is. An owner does not limit the key — every API key may do everything — but headscale deletes the key when that user is deleted."
+        >
+          <Select value={ownerId} onChange={(e) => setOwnerId(e.target.value)} className="w-full">
+            <option value="">No owner</option>
+            {(users ?? []).map((u) => (
+              <option key={u.id} value={u.id}>
+                {userLabel(u)}
+              </option>
+            ))}
+          </Select>
+        </Field>
         <div className="flex justify-end gap-2">
           <Button onClick={onClose}>Cancel</Button>
           <Button
@@ -807,7 +870,7 @@ function CreateApiKeyModal({ onClose }: { onClose: () => void }) {
             loading={create.isPending}
             onClick={() =>
               create.mutate(
-                { expiry },
+                { expiry, userId: ownerId || undefined },
                 {
                   onSuccess: (res) => {
                     toast.success("API key created");
@@ -822,7 +885,7 @@ function CreateApiKeyModal({ onClose }: { onClose: () => void }) {
           </Button>
         </div>
         <CliHint
-          command={`headscale api keys create --expiry ${preset === "custom" ? "<date or duration>" : `${preset}d`}`}
+          command={`headscale api keys create --expiry ${preset === "custom" ? "<date or duration>" : `${preset}d`}${owner ? ` --user ${owner.name || owner.id}` : ""}`}
         />
       </div>
     </Modal>
