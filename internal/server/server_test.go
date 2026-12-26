@@ -1,6 +1,7 @@
 package server
 
 import (
+	"archive/zip"
 	"bytes"
 	"encoding/json"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1257,5 +1259,182 @@ func TestProxyHint(t *testing.T) {
 	trusted.login()
 	if h := hint(trusted); h != "" {
 		t.Fatalf("with TRUSTED_PROXIES: unexpected proxy hint %q", h)
+	}
+}
+
+// The database download holds Head-Control's history and nothing that lets
+// someone log in; uploading it again brings the history back.
+func TestBackupDownloadAndRestore(t *testing.T) {
+	env := newTestEnv(t, func(c *config.Config) { c.DataDir = t.TempDir() })
+
+	// Not without a session, and a restore not without the CSRF token.
+	for _, path := range []string{"/api/backup/database", "/api/backup/export"} {
+		resp := env.do("GET", path, nil, false)
+		resp.Body.Close()
+		if resp.StatusCode != 401 {
+			t.Fatalf("%s without a session: %d, want 401", path, resp.StatusCode)
+		}
+	}
+	env.login()
+	env.fake.AddUser("alice")
+	env.do("POST", "/api/hs/users", map[string]any{"name": "bob"}, true).Body.Close()
+
+	resp := env.do("GET", "/api/backup/database", nil, false)
+	backup, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || !bytes.HasPrefix(backup, []byte("SQLite format 3\x00")) {
+		t.Fatalf("download: %d, %d bytes, not a SQLite file", resp.StatusCode, len(backup))
+	}
+	if cd := resp.Header.Get("Content-Disposition"); !strings.Contains(cd, "attachment") || !strings.Contains(cd, ".db") {
+		t.Errorf("Content-Disposition = %q", cd)
+	}
+	if bytes.Contains(backup, []byte(env.csrf)) {
+		t.Error("the backup holds the session's CSRF token")
+	}
+
+	// More history after the backup; a restore takes the log back to it.
+	env.do("POST", "/api/hs/users", map[string]any{"name": "carol"}, true).Body.Close()
+
+	post := func(path string, body []byte, csrf bool) *http.Response {
+		req, _ := http.NewRequest("POST", env.srv.URL+path, bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/octet-stream")
+		if csrf {
+			req.Header.Set("X-CSRF-Token", env.csrf)
+		}
+		resp, err := env.http.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+	resp = post("/api/backup/restore", backup, false)
+	resp.Body.Close()
+	if resp.StatusCode != 403 {
+		t.Fatalf("restore without the CSRF token: %d, want 403", resp.StatusCode)
+	}
+
+	type info struct {
+		CreatedAt  string           `json:"createdAt"`
+		AppVersion string           `json:"appVersion"`
+		Rows       map[string]int64 `json:"rows"`
+	}
+	looked := decode[struct {
+		Backup info `json:"backup"`
+	}](t, post("/api/backup/restore?dryRun=true", backup, true))
+	if looked.Backup.CreatedAt == "" || looked.Backup.Rows["audit_log"] == 0 {
+		t.Fatalf("dry run does not describe the file: %+v", looked.Backup)
+	}
+	actions := func() []string {
+		out := decode[struct {
+			Entries []store.AuditEntry `json:"entries"`
+		}](t, env.do("GET", "/api/audit", nil, false))
+		var a []string
+		for _, e := range out.Entries {
+			a = append(a, e.Action+" "+e.TargetName)
+		}
+		return a
+	}
+	if !slices.Contains(actions(), "user.create carol") {
+		t.Fatalf("a dry run changed the log: %v", actions())
+	}
+
+	for name, body := range map[string][]byte{"text": []byte("not a database"), "empty": nil} {
+		resp = post("/api/backup/restore", body, true)
+		resp.Body.Close()
+		if resp.StatusCode != 400 {
+			t.Errorf("restoring %s: %d, want 400", name, resp.StatusCode)
+		}
+	}
+
+	restored := decode[struct {
+		Restored info `json:"restored"`
+	}](t, post("/api/backup/restore", backup, true))
+	if restored.Restored.Rows["audit_log"] != looked.Backup.Rows["audit_log"] {
+		t.Errorf("restore reports %+v", restored.Restored)
+	}
+	after := actions()
+	if slices.Contains(after, "user.create carol") || !slices.Contains(after, "user.create bob") {
+		t.Errorf("the log is not the backup's: %v", after)
+	}
+	if after[0] != "backup.restore " {
+		t.Errorf("the restore is not the newest entry: %v", after)
+	}
+	// Still logged in: the session was neither in the file nor replaced.
+	resp = env.do("GET", "/api/meta", nil, false)
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Errorf("the session did not survive the restore: %d", resp.StatusCode)
+	}
+	// Nothing is left in the data directory.
+	if left, _ := filepath.Glob(filepath.Join(env.inner.cfg.DataDir, ".backup-*")); len(left) != 0 {
+		t.Errorf("temporary files left behind: %v", left)
+	}
+}
+
+// The export is a ZIP of readable files; no key secret is in it.
+func TestBackupExport(t *testing.T) {
+	env := newTestEnv(t, func(c *config.Config) { c.DataDir = t.TempDir() })
+	env.login()
+	alice := env.fake.AddUser("alice")
+	created := decode[struct {
+		PreAuthKey hsclient.PreAuthKey `json:"preAuthKey"`
+	}](t, env.do("POST", "/api/hs/preauthkeys", map[string]any{"user": alice.ID, "expiration": "2030-01-01T00:00:00Z"}, true))
+	if len(created.PreAuthKey.Key) < 20 {
+		t.Fatalf("no key was created: %+v", created.PreAuthKey)
+	}
+	env.do("PUT", "/api/policy", map[string]any{"policy": "{\n  // kept comment\n  \"acls\": []\n}"}, true).Body.Close()
+
+	resp := env.do("GET", "/api/backup/export", nil, false)
+	raw, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("export: %d %s", resp.StatusCode, raw)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{}
+	for _, f := range zr.File {
+		rc, err := f.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		content, _ := io.ReadAll(rc)
+		rc.Close()
+		files[f.Name] = string(content)
+	}
+	for _, want := range []string{"README.txt", "head-control.json", "headscale/users.json", "headscale/machines.json",
+		"headscale/auth-keys.json", "headscale/api-keys.json", "headscale/policy.hujson", "head-control/audit-log.json",
+		"head-control/key-labels.json", "head-control/rule-names.json", "head-control/registrations.json"} {
+		if _, ok := files[want]; !ok {
+			t.Errorf("%s is missing from the export", want)
+		}
+	}
+	if !strings.Contains(files["headscale/users.json"], "alice") {
+		t.Error("users.json does not name the user")
+	}
+	if !strings.Contains(files["headscale/policy.hujson"], "// kept comment") {
+		t.Error("the policy lost its comment")
+	}
+	history := 0
+	for name := range files {
+		if strings.HasPrefix(name, "head-control/policy-history/") {
+			history++
+		}
+	}
+	if history == 0 {
+		t.Error("no policy history in the export")
+	}
+	for name, content := range files {
+		if strings.Contains(content, created.PreAuthKey.Key) {
+			t.Errorf("%s holds the full auth key", name)
+		}
+		if strings.Contains(content, "hskey-api-uipfx-secret") {
+			t.Errorf("%s holds Head-Control's API key", name)
+		}
+	}
+	if strings.Contains(files["README.txt"], "Not everything could be read") {
+		t.Errorf("the export reports problems: %s", files["README.txt"])
 	}
 }

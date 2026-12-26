@@ -1,5 +1,5 @@
-// Settings: server status + integrations, audit log with export, and the
-// advanced tools (backfill IPs, debug node, legacy-register toggle, purge).
+// Settings: server status + integrations, audit log with export, backup, and
+// the advanced tools (backfill IPs, debug node, legacy-register toggle, purge).
 
 import { useState, type ReactNode } from "react";
 import {
@@ -36,19 +36,21 @@ import {
   useToast,
 } from "../components/ui";
 import { absoluteTime, durationWords, relativeTime, userLabel } from "../lib/format";
+import { BackupTab } from "./BackupTab";
 
-type Tab = "server" | "audit" | "advanced";
+type Tab = "server" | "audit" | "backup" | "advanced";
 
 export function SettingsPage() {
   const [tab, setTab] = useState<Tab>("server");
   return (
     <>
       <PageHeader title="Settings" />
-      <div className="mb-4 flex max-w-md gap-1 rounded-md bg-slate-100 p-1 dark:bg-slate-800">
+      <div className="mb-4 flex max-w-lg gap-1 rounded-md bg-slate-100 p-1 dark:bg-slate-800">
         {(
           [
             ["server", "Server"],
             ["audit", "Audit log"],
+            ["backup", "Backup"],
             ["advanced", "Advanced"],
           ] as const
         ).map(([value, label]) => (
@@ -67,6 +69,7 @@ export function SettingsPage() {
       </div>
       {tab === "server" && <ServerTab />}
       {tab === "audit" && <AuditTab />}
+      {tab === "backup" && <BackupTab />}
       {tab === "advanced" && <AdvancedTab />}
     </>
   );
@@ -281,7 +284,7 @@ function AuditTab() {
       <div className="flex flex-wrap items-center gap-2">
         <Select value={action} onChange={(e) => setAction(e.target.value)}>
           <option value="">All actions</option>
-          {["user.", "node.", "preauthkey.", "apikey.", "policy.", "dns.", "auth."].map((p) => (
+          {["user.", "node.", "preauthkey.", "apikey.", "policy.", "dns.", "auth.", "backup."].map((p) => (
             <option key={p} value={p}>
               {p}*
             </option>
