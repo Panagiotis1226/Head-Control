@@ -235,6 +235,10 @@ func (s *Server) apiRoutes(r chi.Router) {
 
 		r.Get("/audit", s.handleListAudit)
 		r.Post("/audit/purge", s.handlePurgeAudit)
+
+		r.Get("/backup/database", s.handleBackupDatabase)
+		r.Post("/backup/restore", s.handleBackupRestore)
+		r.Get("/backup/export", s.handleBackupExport)
 	})
 }
 

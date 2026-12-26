@@ -1,6 +1,6 @@
 // Settings: server status + integrations, headscale's configuration
-// (HeadscaleConfig.tsx), audit log with export, and the advanced tools
-// (backfill IPs, debug node, purge).
+// (HeadscaleConfig.tsx), audit log with export, backup (BackupTab.tsx), and
+// the advanced tools (backfill IPs, debug node, purge).
 
 import { useState, type ReactNode } from "react";
 import {
@@ -35,21 +35,23 @@ import {
   useToast,
 } from "../components/ui";
 import { absoluteTime, durationWords, relativeTime } from "../lib/format";
+import { BackupTab } from "./BackupTab";
 import { HeadscaleConfigTab } from "./HeadscaleConfig";
 
-type Tab = "server" | "config" | "audit" | "advanced";
+type Tab = "server" | "config" | "audit" | "backup" | "advanced";
 
 export function SettingsPage() {
   const [tab, setTab] = useState<Tab>("server");
   return (
     <>
       <PageHeader title="Settings" />
-      <div className="mb-4 flex max-w-xl gap-1 rounded-md bg-slate-100 p-1 dark:bg-slate-800">
+      <div className="mb-4 flex max-w-2xl gap-1 rounded-md bg-slate-100 p-1 dark:bg-slate-800">
         {(
           [
             ["server", "Server"],
             ["config", "Headscale"],
             ["audit", "Audit log"],
+            ["backup", "Backup"],
             ["advanced", "Advanced"],
           ] as const
         ).map(([value, label]) => (
@@ -69,6 +71,7 @@ export function SettingsPage() {
       {tab === "server" && <ServerTab />}
       {tab === "config" && <HeadscaleConfigTab />}
       {tab === "audit" && <AuditTab />}
+      {tab === "backup" && <BackupTab />}
       {tab === "advanced" && <AdvancedTab />}
     </>
   );
@@ -291,7 +294,7 @@ function AuditTab() {
       <div className="flex flex-wrap items-center gap-2">
         <Select value={action} onChange={(e) => setAction(e.target.value)}>
           <option value="">All actions</option>
-          {["user.", "node.", "authkey.", "apikey.", "policy.", "dns.", "auth."].map((p) => (
+          {["user.", "node.", "authkey.", "apikey.", "policy.", "dns.", "auth.", "oauthclient.", "backup."].map((p) => (
             <option key={p} value={p}>
               {p}*
             </option>

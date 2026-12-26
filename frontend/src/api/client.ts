@@ -7,6 +7,9 @@ import type { ApiErrorBody, Node, PolicyInvalidDetails } from "./types";
 // BASE_PATH. All API URLs are resolved against it.
 const apiBase = new URL(".", document.baseURI).pathname.replace(/\/$/, "");
 
+/** The address of an API path, for a link the browser follows itself (a download). */
+export const apiUrl = (path: string) => apiBase + path;
+
 let csrfToken = "";
 export function setCsrfToken(token: string) {
   csrfToken = token;
@@ -65,8 +68,10 @@ export async function api<T>(
   path: string,
   body?: unknown,
 ): Promise<T> {
+  // A file is sent as it is; everything else as JSON.
+  const isFile = body instanceof Blob;
   const headers: Record<string, string> = {};
-  if (body !== undefined) headers["Content-Type"] = "application/json";
+  if (body !== undefined) headers["Content-Type"] = isFile ? "application/octet-stream" : "application/json";
   if (method !== "GET" && method !== "HEAD") headers["X-CSRF-Token"] = csrfToken;
 
   let resp: Response;
@@ -74,7 +79,7 @@ export async function api<T>(
     resp = await fetch(apiBase + path, {
       method,
       headers,
-      body: body === undefined ? undefined : JSON.stringify(body),
+      body: body === undefined ? undefined : isFile ? body : JSON.stringify(body),
       credentials: "same-origin",
     });
   } catch (e) {

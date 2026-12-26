@@ -42,6 +42,8 @@ type AuditFilter struct {
 	Outcome string // "ok" | "error"
 	Since   time.Time
 	Limit   int
+	// All lifts the limit: every entry that matches, for an export.
+	All bool
 }
 
 // ListAudit returns entries newest-first.
@@ -61,12 +63,14 @@ func (s *Store) ListAudit(f AuditFilter) ([]AuditEntry, error) {
 		args = append(args, f.Since.Unix())
 	}
 	q += ` ORDER BY id DESC`
-	limit := f.Limit
-	if limit <= 0 || limit > 1000 {
-		limit = 200
+	if !f.All {
+		limit := f.Limit
+		if limit <= 0 || limit > 1000 {
+			limit = 200
+		}
+		q += ` LIMIT ?`
+		args = append(args, limit)
 	}
-	q += ` LIMIT ?`
-	args = append(args, limit)
 
 	rows, err := s.db.Query(q, args...)
 	if err != nil {
