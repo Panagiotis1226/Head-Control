@@ -47,6 +47,15 @@ jobs:
       - run: go build ./...
       - run: go test -race ./...
 
+  # The backup script: lint, and its own tests (made-up files and a stand-in
+  # for docker). The image job below runs it against real containers.
+  backup-script:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: shellcheck deploy/backup/head-control-backup.sh deploy/backup/test.sh
+      - run: sudo deploy/backup/test.sh
+
   image:
     runs-on: ubuntu-latest
     needs: [frontend, backend]
@@ -111,14 +120,37 @@ jobs:
           # file with the server's own validator before starting it.
           docker run --rm -v /tmp/hs:/etc/headscale headscale/headscale:v0.30.0-beta.1 \
             check all /etc/headscale/config.yaml
+          # The two "docker run" commands are kept as scripts: the backup
+          # step below creates the containers a second time, after a restore.
+          cat > /tmp/run-headscale.sh <<'EOF'
           docker run -d --name headscale --network hcnet -p 127.0.0.1:8080:8080 \
-            -v /tmp/hs:/etc/headscale headscale/headscale:v0.30.0-beta.1 serve
+            -v /tmp/hs:/etc/headscale -v hs-data:/var/lib/headscale \
+            headscale/headscale:v0.30.0-beta.1 serve
           for i in $(seq 1 30); do
-            docker exec headscale headscale users list >/dev/null 2>&1 && break
+            docker exec headscale headscale users list >/dev/null 2>&1 && exit 0
             sleep 1
           done
-          APIKEY=$(docker exec headscale headscale api keys create -e 1d -o json \
-            | python3 -c 'import json,sys;print(json.load(sys.stdin)["key"])')
+          echo "headscale did not start"; exit 1
+          EOF
+          cat > /tmp/run-head-control.sh <<'EOF'
+          docker run -d --name head-control --network hcnet -p 8000:8000 \
+            -v hc-data:/data \
+            -e HEADSCALE_URL=http://headscale:8080 \
+            -e HEADSCALE_API_KEY="$(cat /tmp/apikey)" \
+            -e ADMIN_PASSWORD=ci-test-password \
+            -e COOKIE_SECURE=false \
+            head-control:ci
+          for i in $(seq 1 30); do
+            curl -sf http://localhost:8000/api/auth/session >/dev/null && exit 0
+            sleep 1
+          done
+          echo "Head-Control did not start"; exit 1
+          EOF
+
+          sh -e /tmp/run-headscale.sh
+          docker exec headscale headscale api keys create -e 1d -o json \
+            | python3 -c 'import json,sys;print(json.load(sys.stdin)["key"])' > /tmp/apikey
+          APIKEY=$(cat /tmp/apikey)
 
           # The client's scenario, the same one the unit tests run against the
           # fake, against this real server: every call Head-Control makes,
@@ -130,17 +162,7 @@ jobs:
           # that the image seeds /data with nonroot ownership (a root-owned
           # volume broke v0.1.0 with "unable to open database file").
           docker volume create hc-data
-          docker run -d --name head-control --network hcnet -p 8000:8000 \
-            -v hc-data:/data \
-            -e HEADSCALE_URL=http://headscale:8080 \
-            -e HEADSCALE_API_KEY="$APIKEY" \
-            -e ADMIN_PASSWORD=ci-test-password \
-            -e COOKIE_SECURE=false \
-            head-control:ci
-          for i in $(seq 1 30); do
-            curl -sf http://localhost:8000/api/auth/session >/dev/null && break
-            sleep 1
-          done
+          sh -e /tmp/run-head-control.sh
 
           # Login and exercise a few endpoints end-to-end.
           CSRF=$(curl -sf -c /tmp/jar -X POST http://localhost:8000/api/auth/login \
@@ -163,6 +185,43 @@ jobs:
             -d '{"policy":"{\"acls\":[{\"action\":\"accept\",\"src\":[\"*\"],\"dst\":[\"*:*\"]}]}"}' \
             | grep -q '"mode":"database"'
           echo "smoke test passed"
+      - name: Back up, lose everything, restore
+        run: |
+          set -euo pipefail
+          B=http://localhost:8000
+          echo 'ci backup passphrase' > /tmp/backup-pw
+          sudo deploy/backup/head-control-backup.sh backup --out /tmp/backups --passphrase-file /tmp/backup-pw
+          ARCHIVE=$(sudo find /tmp/backups -name 'head-control-backup-*.tar.gz.gpg' | sort | sed -n '1p')
+          sudo deploy/backup/head-control-backup.sh list "$ARCHIVE" --passphrase-file /tmp/backup-pw | tee /tmp/backup-list.txt
+          grep -q 'volume hs-data' /tmp/backup-list.txt
+          grep -q 'volume hc-data' /tmp/backup-list.txt
+          grep -q '/tmp/hs' /tmp/backup-list.txt
+          # Both services run again after the backup.
+          curl -sf -b /tmp/jar $B/api/meta | grep -q '"reachable":true'
+
+          # The server is lost: containers, volumes and config are gone.
+          docker rm -f head-control headscale
+          docker volume rm hc-data hs-data
+          sudo rm -rf /tmp/hs
+
+          sudo deploy/backup/head-control-backup.sh restore "$ARCHIVE" --passphrase-file /tmp/backup-pw --yes
+          sh -e /tmp/run-headscale.sh
+          sh -e /tmp/run-head-control.sh
+
+          # The same API key is valid again, the user and the history are back,
+          # and the admin logs in as before.
+          curl -sf -c /tmp/jar -X POST $B/api/auth/login -H 'Content-Type: application/json' \
+            -d '{"password":"ci-test-password"}' >/dev/null
+          for i in $(seq 1 15); do
+            curl -sf -b /tmp/jar $B/api/meta | grep -q '"apiKeyValid":true' && break
+            sleep 1
+          done
+          curl -sf -b /tmp/jar $B/api/meta | tee /tmp/meta.json | grep -q '"apiKeyValid":true' \
+            || { echo "the restored API key is not valid:"; cat /tmp/meta.json; exit 1; }
+          curl -sf -b /tmp/jar $B/api/hs/users | grep -q '"ci-user"'
+          curl -sf -b /tmp/jar "$B/api/audit" | grep -q '"user.create"'
+          curl -sf -b /tmp/jar $B/api/policy/versions | grep -q '"source":"ui"'
+          echo "backup and restore passed"
       - name: Dump logs on failure
         if: failure()
         run: |

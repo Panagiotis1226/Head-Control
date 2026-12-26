@@ -132,6 +132,22 @@ For anything internet-facing, put TLS in front (Caddy makes this a 3-line config
 applies per visitor instead of to the proxy as a whole. If something misbehaves, `docker compose logs head-control` says why —
 misconfiguration fails loudly with an explanation, not silently.
 
+## Backup and restore
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/Panagiotis1226/Head-Control/main/deploy/backup/head-control-backup.sh
+chmod +x head-control-backup.sh
+sudo ./head-control-backup.sh backup --out /root/backups     # one encrypted archive
+sudo ./head-control-backup.sh restore /root/backups/<archive>
+```
+
+The script finds headscale and Head-Control on the server (in Docker or as a service) and copies
+what they keep on disk: headscale's database, private keys and config, Head-Control's data, the
+compose file and `.env`. After a restore the machines of the tailnet are still registered and the
+keys still valid, which only a copy of headscale's own files can do. In the UI, **Settings →
+Backup** downloads and restores Head-Control's own history and offers a readable export.
+Details, scheduling and a restore on a new server: [docs/backup.md](docs/backup.md).
+
 ## Configuration (environment variables)
 
 | Variable | Required | Default | Purpose |
@@ -219,6 +235,7 @@ save.
 | ACL editor + syntax check + tests | ✅ | server-side validation incl. `tests`/`sshTests` |
 | Visual ACL editor (rules, groups, tags, hosts, grants, SSH, node attributes, auto-approvers, tests, DERP map) | ✅ beta | comment-preserving HuJSON patching; the forms hold back what headscale 0.30 refuses (checked against a real server in CI); capability buttons for Taildrive, peer relay, setec and TailSQL; rule names/disable are UI-local |
 | Policy version history + rollback | ✅ (UI-local) | headscale keeps no history; Head-Control snapshots every observed change |
+| Backup and restore | ✅ | a script on the server takes headscale's database and keys, Head-Control's data, the compose file and `.env` into one encrypted archive and puts them back — machines stay registered; Settings → Backup downloads and restores Head-Control's own data and a readable export ([docs/backup.md](docs/backup.md)) |
 | Auth keys / API keys | ✅ | for users or tags; show-once secrets; revoked keys stay listed; an API key can record an owner; self-lockout guard when rotating the UI's own key; keys that headscale 0.32 may refuse are marked |
 | OAuth clients | ✅ | scopes and tags; show-once secret with the ready-made token command and the `tskey-client-…?baseURL=` form that joins nodes |
 | Remote client update | ✅ | "Update client" on a machine with an update; a refusal is shown with headscale's reason. Clients older than Tailscale 1.86 (which headscale 0.30 no longer lets connect) are marked |
