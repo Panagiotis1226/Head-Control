@@ -6,6 +6,40 @@ All notable changes to Head-Control are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0-alpha.6] — 2026-12-26
+
+Sixth pre-release for **headscale 0.30**: backup and restore. Built and tested against headscale
+v0.30.0-beta.1; published as `ghcr.io/panagiotis1226/head-control:0.3.0-alpha.6` and under
+`hs-v0.30`.
+
+### Upgrade notes
+- Nothing to do.
+
+### Added
+- **A backup script for the whole installation**, `deploy/backup/head-control-backup.sh`, run on
+  the server. It finds headscale and Head-Control (in Docker, as a systemd service, or stopped and
+  started by commands you give), copies headscale's database, private keys and config,
+  Head-Control's data, the compose file and `.env` into one archive, and restores them. The
+  archive is encrypted with a passphrase unless you say otherwise. After a restore the machines of
+  the tailnet are still registered and its keys still valid — tested with a real client against
+  headscale 0.30: it was connected again with its old key after everything on the server had been
+  deleted and restored, and an OAuth client's old secret still got a token. What a restore
+  replaces is moved aside, not deleted. See [docs/backup.md](docs/backup.md).
+- **Settings → Backup.**
+  - *Download backup*: Head-Control's own data in one file — audit log, policy and DNS record
+    history, key labels, rule names. No passwords, keys or login sessions are in it.
+  - *Restore from a backup*: Head-Control says what the file holds and, once confirmed, replaces
+    its history with it, entirely or not at all. You stay logged in; headscale is not touched.
+  - *Download export*: a ZIP of readable files — users, machines, the policy with its comments,
+    auth keys, API keys and OAuth clients without secrets, tags, DNS records, the configuration
+    headscale runs with (its secrets redacted by headscale), and Head-Control's history. A record
+    to read, not to restore.
+- CI backs up real headscale and Head-Control containers, deletes them with their volumes, restores
+  them and checks that the API key, the user and the history are back.
+
+### Fixed
+- The tab bar of Settings was wider than a phone's screen; it scrolls sideways there now.
+
 ## [0.3.0-alpha.5] — 2026-12-22
 
 Fifth pre-release for **headscale 0.30**: a new licence, no change to the program. Built and
