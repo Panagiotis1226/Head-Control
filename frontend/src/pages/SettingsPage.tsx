@@ -45,7 +45,8 @@ export function SettingsPage() {
   return (
     <>
       <PageHeader title="Settings" />
-      <div className="mb-4 flex max-w-2xl gap-1 rounded-md bg-slate-100 p-1 dark:bg-slate-800">
+      {/* Five tabs do not fit a phone's width: the bar scrolls sideways there. */}
+      <div className="mb-4 flex max-w-2xl gap-1 overflow-x-auto rounded-md bg-slate-100 p-1 dark:bg-slate-800">
         {(
           [
             ["server", "Server"],
@@ -58,7 +59,7 @@ export function SettingsPage() {
           <button
             key={value}
             onClick={() => setTab(value)}
-            className={`flex-1 rounded-sm px-3 py-1.5 text-sm font-medium ${
+            className={`flex-1 whitespace-nowrap rounded-sm px-3 py-1.5 text-sm font-medium ${
               tab === value
                 ? "bg-white text-slate-900 shadow-sm dark:bg-slate-700 dark:text-slate-100"
                 : "text-slate-500"
