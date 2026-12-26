@@ -68,6 +68,9 @@ If headscale runs with `policy.mode: database` (recommended), ACL editing needs 
 
 ## 4. Upgrades
 
+Before a larger upgrade, take a backup: [backup.md](backup.md) has a script that copies headscale's
+files, Head-Control's data, the compose file and `.env` into one archive and can put them back.
+
 ```bash
 docker compose pull && docker compose up -d
 ```
