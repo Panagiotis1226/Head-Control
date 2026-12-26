@@ -123,6 +123,22 @@ For anything internet-facing, put TLS in front (Caddy makes this a 3-line config
 applies per visitor instead of to the proxy as a whole. If something misbehaves, `docker compose logs head-control` says why —
 misconfiguration fails loudly with an explanation, not silently.
 
+## Backup and restore
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/Panagiotis1226/Head-Control/main/deploy/backup/head-control-backup.sh
+chmod +x head-control-backup.sh
+sudo ./head-control-backup.sh backup --out /root/backups     # one encrypted archive
+sudo ./head-control-backup.sh restore /root/backups/<archive>
+```
+
+The script finds headscale and Head-Control on the server (in Docker or as a service) and copies
+what they keep on disk: headscale's database, private keys and config, Head-Control's data, the
+compose file and `.env`. After a restore the machines of the tailnet are still registered and the
+keys still valid, which only a copy of headscale's own files can do. In the UI, **Settings →
+Backup** downloads and restores Head-Control's own history and offers a readable export.
+Details, scheduling and a restore on a new server: [docs/backup.md](docs/backup.md).
+
 ## Configuration (environment variables)
 
 | Variable | Required | Default | Purpose |
@@ -196,6 +212,7 @@ autogroups. Changes accumulate in a draft and are applied in one reviewed save.
 | ACL editor + syntax check + tests | ✅ | server-side validation incl. `tests`/`sshTests` |
 | Visual ACL editor (rules, groups, tags, hosts, grants, SSH, node attributes, auto-approvers, tests) | ✅ beta | comment-preserving HuJSON patching; rule names/disable are UI-local |
 | Policy version history + rollback | ✅ (UI-local) | headscale keeps no history; Head-Control snapshots every observed change |
+| Backup and restore | ✅ | a script on the server takes headscale's database and keys, Head-Control's data, the compose file and `.env` into one encrypted archive and puts them back — machines stay registered; Settings → Backup downloads and restores Head-Control's own data and a readable export ([docs/backup.md](docs/backup.md)) |
 | Auth keys / API keys | ✅ | show-once secrets; self-lockout guard when rotating the UI's own key |
 | DNS: nameservers, MagicDNS, split DNS | 👁 display-only | no DNS API in headscale — config.yaml only (mount it for display) |
 | DNS: custom records | ✅ | via `dns.extra_records_path` (hot-reloaded, no restart) |
