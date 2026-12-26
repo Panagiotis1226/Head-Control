@@ -6,6 +6,29 @@ All notable changes to Head-Control are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.4] — 2026-12-26
+
+Backup and restore. Nothing to do when upgrading from 0.2.3.
+
+### Added
+- **A backup script for the whole installation**, `deploy/backup/head-control-backup.sh`, run on
+  the server. It finds headscale and Head-Control (in Docker, as a systemd service, or stopped and
+  started by commands you give), copies headscale's database, private keys and config,
+  Head-Control's data, the compose file and `.env` into one archive, and restores them. The
+  archive is encrypted with a passphrase unless you say otherwise. After a restore the machines of
+  the tailnet are still registered and its keys still valid — tested with a real client, which was
+  online again within seconds after everything on the server had been deleted and restored. What a
+  restore replaces is moved aside, not deleted. See [docs/backup.md](docs/backup.md).
+- **Settings → Backup.**
+  - *Download backup*: Head-Control's own data in one file — audit log, policy and DNS record
+    history, key labels, rule names. No passwords, keys or login sessions are in it.
+  - *Restore from a backup*: Head-Control says what the file holds and, once confirmed, replaces
+    its history with it, entirely or not at all. You stay logged in; headscale is not touched.
+  - *Download export*: a ZIP of readable files — users, machines, the policy with its comments, key
+    lists without secrets, DNS records, Head-Control's history. A record to read, not to restore.
+- CI backs up real headscale and Head-Control containers, deletes them with their volumes, restores
+  them and checks that the API key, the user and the history are back.
+
 ## [0.2.3] — 2026-12-22
 
 A new licence; the program itself is unchanged. Nothing to do when upgrading from 0.2.2.
@@ -207,7 +230,8 @@ Initial release.
 - Contract test pinned to headscale v0.29.3's OpenAPI spec; CI smoke test against a real
   headscale.
 
-[Unreleased]: https://github.com/Panagiotis1226/Head-Control/compare/v0.2.3...HEAD
+[Unreleased]: https://github.com/Panagiotis1226/Head-Control/compare/v0.2.4...HEAD
+[0.2.4]: https://github.com/Panagiotis1226/Head-Control/compare/v0.2.3...v0.2.4
 [0.2.3]: https://github.com/Panagiotis1226/Head-Control/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/Panagiotis1226/Head-Control/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/Panagiotis1226/Head-Control/compare/v0.2.0...v0.2.1
