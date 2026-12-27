@@ -180,8 +180,10 @@ cmd=$1
 shift
 case "$cmd" in
   version) exit 0 ;;
+  ps) ls "$S/containers" ;;
   stop) echo false >"$S/containers/$1/running"; echo "stop $1" >>"$S/log" ;;
   start) echo true >"$S/containers/$1/running"; echo "start $1" >>"$S/log" ;;
+  restart) echo true >"$S/containers/$1/running"; echo "restart $1" >>"$S/log" ;;
   inspect)
     fmt=""
     name=""
@@ -197,8 +199,9 @@ case "$cmd" in
       "") ;;
       *State.Running*) cat "$S/containers/$name/running" ;;
       *range\ .Mounts*) cat "$S/containers/$name/mounts" ;;
-      *working_dir*) cat "$S/containers/$name/working_dir" ;;
-      *config_files*) cat "$S/containers/$name/config_files" ;;
+      *compose.service*) cat "$S/containers/$name/service" 2>/dev/null || echo "<no value>" ;;
+      *working_dir*) cat "$S/containers/$name/working_dir" 2>/dev/null || echo "<no value>" ;;
+      *config_files*) cat "$S/containers/$name/config_files" 2>/dev/null || echo "<no value>" ;;
       *environment_file*) echo "<no value>" ;;
       *Config.Image*) cat "$S/containers/$name/image" ;;
       *) echo "unexpected format: $fmt" >&2; exit 2 ;;
@@ -284,6 +287,69 @@ echo false >"$S/containers/headscale/running"
 check "an existing volume gets the archived content" diff -r "$T/ref-d/hs-data" "$S/volumes/stack_headscale-data/_data"
 check "…and its old content is kept aside" test -n "$(find "$S/volumes/stack_headscale-data" -maxdepth 1 -name '_data.before-restore-*')"
 check "a container that was down is started after a restore" test "$(tr '\n' ' ' <"$S/log")" = "start headscale "
+
+# ---------------------------------------------------------------------------
+# 5b. Containers under other names are found by their image; other containers
+#     can be taken along by name.
+# ---------------------------------------------------------------------------
+D2="$T/d2"
+S2="$D2/state"
+mkdir -p "$S2/containers" "$S2/volumes" "$D2/out" "$D2/hs-etc" "$D2/hc-data" "$D2/caddy" "$D2/unrelated"
+export FAKE_DOCKER_STATE="$S2"
+container() { # name image mount-source [compose-service]
+  mkdir -p "$S2/containers/$1"
+  echo true >"$S2/containers/$1/running"
+  echo "$2" >"$S2/containers/$1/image"
+  printf 'bind%s%s%s\n' "$US" "$US" "$3" >"$S2/containers/$1/mounts"
+  if [ -n "${4:-}" ]; then echo "$4" >"$S2/containers/$1/service"; fi
+}
+printf 'hs\n' >"$D2/hs-etc/config.yaml"
+printf 'hc\n' >"$D2/hc-data/headcontrol.db"
+printf 'example.org { }\n' >"$D2/caddy/Caddyfile"
+printf 'nothing to do with it\n' >"$D2/unrelated/file"
+container my-tailnet-server "headscale/headscale:0.29.9" "$D2/hs-etc"
+container head-control-head-control-1 "ghcr.io/panagiotis1226/head-control:latest" "$D2/hc-data" head-control
+container caddy "caddy:2" "$D2/caddy"
+container some-ui "ghcr.io/example/headscale-ui:1" "$D2/unrelated"
+
+"$SCRIPT" backup --no-encrypt --out "$D2/out" >"$D2/backup.out" 2>&1 || { cat "$D2/backup.out"; fail "backup with other names runs"; }
+A2=$(newest "$D2/out" '*.tar.gz')
+"$SCRIPT" list "$A2" >"$D2/list.out" 2>&1 || fail "list runs"
+check "headscale is found by its image under another name" grep -q 'container "my-tailnet-server"' "$D2/list.out"
+check "Head-Control is found under compose's name for it" grep -q 'container "head-control-head-control-1"' "$D2/list.out"
+check "the backup says which container it took" grep -q 'head-control: runs in the container "head-control-head-control-1"' "$D2/backup.out"
+refute "a container with a similar image name is not taken" grep -q "$D2/unrelated" "$D2/list.out"
+refute "another container is not taken unless named" grep -q "$D2/caddy" "$D2/list.out"
+check "both were stopped and started" test "$(tr '\n' ' ' <"$S2/log")" = "stop head-control-head-control-1 stop my-tailnet-server start my-tailnet-server start head-control-head-control-1 "
+
+: >"$S2/log"
+rm -rf "$D2/out"
+"$SCRIPT" backup --no-encrypt --out "$D2/out" --container caddy >"$D2/backup.out" 2>&1 || { cat "$D2/backup.out"; fail "backup with --container runs"; }
+A2=$(newest "$D2/out" '*.tar.gz')
+"$SCRIPT" list "$A2" >"$D2/list.out" 2>&1 || fail "list runs"
+check "--container takes another container's files" grep -q "$D2/caddy" "$D2/list.out"
+check "…and the archive names that container" grep -q 'container "caddy", image caddy:2' "$D2/list.out"
+refute "…which is not stopped for the backup" grep -q 'stop caddy' "$S2/log"
+refute "a container that does not exist is refused" "$SCRIPT" backup --no-encrypt --out "$D2/out" --container nope
+
+printf 'changed\n' >"$D2/caddy/Caddyfile"
+: >"$S2/log"
+"$SCRIPT" restore "$A2" --yes >"$D2/restore.out" 2>&1 || { cat "$D2/restore.out"; fail "restore with another container runs"; }
+check "the other container's file is restored" grep -q 'example.org' "$D2/caddy/Caddyfile"
+check "…and that container is restarted last" test "$(tr '\n' ' ' <"$S2/log")" = "stop head-control-head-control-1 stop my-tailnet-server start my-tailnet-server start head-control-head-control-1 restart caddy "
+
+# Two containers that both look like Head-Control: say so, or take the named one.
+container hc-staging "ghcr.io/panagiotis1226/head-control:dev" "$D2/unrelated"
+if "$SCRIPT" backup --no-encrypt --out "$D2/out2" </dev/null >"$D2/ambiguous.out" 2>&1; then
+  fail "two candidates are not guessed between"
+else
+  ok "two candidates are not guessed between"
+fi
+check "…and the message names both and the option" grep -q 'hc-staging.*--head-control-container NAME\|head-control-head-control-1.*--head-control-container NAME' "$D2/ambiguous.out"
+: >"$S2/log"
+"$SCRIPT" backup --no-encrypt --out "$D2/out3" --head-control-container hc-staging --headscale-container my-tailnet-server </dev/null >"$D2/named.out" 2>&1 || { cat "$D2/named.out"; fail "backup with named containers runs"; }
+check "--head-control-container picks the one named" grep -q 'stop hc-staging' "$S2/log"
+refute "…and leaves the other alone" grep -q 'stop head-control-head-control-1' "$S2/log"
 unset HEAD_CONTROL_BACKUP_DOCKER FAKE_DOCKER_STATE
 
 # ---------------------------------------------------------------------------

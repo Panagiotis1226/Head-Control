@@ -121,7 +121,9 @@ jobs:
           echo "headscale did not start"; exit 1
           EOF
           cat > /tmp/run-head-control.sh <<'EOF'
-          docker run -d --name head-control --network hcnet -p 8000:8000 \
+          # Not called "head-control", as with compose, where the name is
+          # <project>-head-control-1: the backup has to find it by its image.
+          docker run -d --name hc-ci --network hcnet -p 8000:8000 \
             -v hc-data:/data \
             -e HEADSCALE_URL=http://headscale:8080 \
             -e HEADSCALE_API_KEY="$(cat /tmp/apikey)" \
@@ -175,12 +177,13 @@ jobs:
           sudo deploy/backup/head-control-backup.sh list "$ARCHIVE" --passphrase-file /tmp/backup-pw | tee /tmp/backup-list.txt
           grep -q 'volume hs-data' /tmp/backup-list.txt
           grep -q 'volume hc-data' /tmp/backup-list.txt
+          grep -q 'container "hc-ci"' /tmp/backup-list.txt
           grep -q '/tmp/hs' /tmp/backup-list.txt
           # Both services run again after the backup.
           curl -sf -b /tmp/jar $B/api/meta | grep -q '"reachable":true'
 
           # The server is lost: containers, volumes and config are gone.
-          docker rm -f head-control headscale
+          docker rm -f hc-ci headscale
           docker volume rm hc-data hs-data
           sudo rm -rf /tmp/hs
 
@@ -205,5 +208,5 @@ jobs:
       - name: Dump logs on failure
         if: failure()
         run: |
-          docker logs head-control || true
+          docker logs hc-ci || true
           docker logs headscale || true

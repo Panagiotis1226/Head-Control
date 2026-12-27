@@ -25,9 +25,23 @@ chmod +x head-control-backup.sh
 sudo ./head-control-backup.sh backup --out /root/backups
 ```
 
-It looks for a container named `headscale` (or, failing that, a systemd service of that name) and a
-container named `head-control`, lists what it will copy, asks for a passphrase, and writes one
-file: `head-control-backup-<host>-<time>.tar.gz.gpg`.
+It finds the container headscale runs in and the one Head-Control runs in by their images, whatever
+they are called (failing that, a systemd service named `headscale`), lists what it will copy, asks
+for a passphrase, and writes one file: `head-control-backup-<host>-<time>.tar.gz.gpg`.
+
+If it finds none, or more than one, name them:
+
+```bash
+sudo ./head-control-backup.sh backup --out /root/backups \
+     --headscale-container headscale --head-control-container head-control-head-control-1
+```
+
+Other containers that belong to the installation, such as a reverse proxy, are taken along with
+`--container NAME` (repeatable): their volumes, mounted files and compose file.
+
+```bash
+sudo ./head-control-backup.sh backup --out /root/backups --container caddy
+```
 
 What goes into the archive:
 
@@ -37,11 +51,15 @@ What goes into the archive:
   database, key or other file the config names outside those two.
 - **Head-Control** — its data volume or directory.
 - **compose** — for containers started by Docker Compose, the compose file(s) and `.env`.
-- anything you add with `--include PATH`, for example a reverse proxy's config:
-  `--include /etc/caddy/Caddyfile`.
+- **other containers** named with `--container` — the same as for headscale: every volume and bind
+  mount.
+- anything you add with `--include PATH`, for example the config of a reverse proxy that is
+  installed without Docker: `--include /etc/caddy/Caddyfile`.
 
-Both services are stopped for the few seconds the copy takes, so the databases are consistent, and
-started again before the archive is compressed. Machines that are connected stay connected during
+Headscale and Head-Control are stopped for the few seconds the copy takes, so the databases are
+consistent, and started again before the archive is compressed. Other containers are copied while
+they run, since stopping a reverse proxy or a VPN client could cut the connection you are working
+over; after a restore they are restarted so they take the restored files. Machines that are connected stay connected during
 that time. `--no-stop` copies while they run; such a copy usually works but is not guaranteed.
 
 The Docker images themselves are not copied: they are pulled again by the version the compose file
@@ -104,9 +122,6 @@ within seconds, without logging in.
 ### Other setups
 
 ```bash
-# container names other than "headscale" and "head-control"
-sudo ./head-control-backup.sh backup --headscale docker:my-headscale --head-control docker:hc
-
 # headscale as a systemd service with files in other places
 sudo ./head-control-backup.sh backup --headscale systemd:headscale \
      --headscale-path /opt/headscale/etc --headscale-path /opt/headscale/data

@@ -6,6 +6,14 @@ All notable changes to Head-Control are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- **The backup script finds its containers by their image, not by a fixed name.** A Head-Control
+  started by compose is called `<project>-head-control-1`, which the script did not find on its
+  own. If it finds none or several, `--headscale-container NAME` and `--head-control-container
+  NAME` say which.
+- **`--container NAME`** takes another container along, such as a reverse proxy: its volumes,
+  mounted files and compose file. It is copied while it runs and restarted after a restore.
+
 ## [0.2.4] — 2026-12-26
 
 Backup and restore. Nothing to do when upgrading from 0.2.3.
