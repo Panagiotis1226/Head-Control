@@ -34,18 +34,25 @@ What is backed up
                  config, policy file, DNS records)
   head-control   its data directory (history, audit log, labels)
   compose        the compose file(s) and .env of containers started by compose
-  extra          anything named with --include
+  extra          other containers named with --container, and anything
+                 named with --include
 
-Where the two services are (default: found automatically)
+Where the two services are (default: found automatically — a container is
+recognised by its image, whatever it is called; else a unit "headscale")
+  --headscale-container NAME     the container headscale runs in
+  --head-control-container NAME  the container Head-Control runs in
+  --container NAME         another container to take along, for example a
+                           reverse proxy: its volumes, mounted files and
+                           compose file. Repeatable. It is copied while it
+                           runs, and restarted after a restore.
+
   --headscale SPEC         docker:NAME | systemd:UNIT | cmd | none
-                           (auto: container "headscale", else unit "headscale")
   --headscale-path PATH    a file or directory of headscale; repeatable.
                            For systemd and cmd the default is /etc/headscale
                            and /var/lib/headscale. Docker: every mount.
   --headscale-stop-cmd C   with "cmd": how to stop headscale
   --headscale-start-cmd C  with "cmd": how to start it again
   --head-control SPEC      docker:NAME | systemd:UNIT | cmd | none
-                           (auto: container "head-control")
   --head-control-path PATH, --head-control-stop-cmd C, --head-control-start-cmd C
   --include PATH           another file or directory to add; repeatable
 
@@ -95,6 +102,7 @@ HS_START_CMD=""
 HC_STOP_CMD=""
 HC_START_CMD=""
 INCLUDES=()
+EXTRA_CONTAINERS=()
 NO_STOP=0
 NO_START=0
 NO_ENCRYPT=0
@@ -124,6 +132,9 @@ parse_args() {
       --out) need_arg "$@"; OUT_DIR=$2; shift 2 ;;
       --headscale) need_arg "$@"; HS_SPEC=$2; shift 2 ;;
       --head-control) need_arg "$@"; HC_SPEC=$2; shift 2 ;;
+      --headscale-container) need_arg "$@"; HS_SPEC="docker:$2"; shift 2 ;;
+      --head-control-container) need_arg "$@"; HC_SPEC="docker:$2"; shift 2 ;;
+      --container) need_arg "$@"; EXTRA_CONTAINERS+=("$2"); shift 2 ;;
       --headscale-path) need_arg "$@"; HS_PATHS+=("$2"); shift 2 ;;
       --head-control-path) need_arg "$@"; HC_PATHS+=("$2"); shift 2 ;;
       --headscale-stop-cmd) need_arg "$@"; HS_STOP_CMD=$2; shift 2 ;;
@@ -178,6 +189,63 @@ container_running() {
 }
 
 unit_exists() { have systemctl && systemctl cat "$1" >/dev/null 2>&1; }
+
+all_containers() { "$DOCKER" ps -a --format '{{.Names}}' 2>/dev/null || true; }
+
+# The containers that run COMP (headscale or head-control), whatever they are
+# called: those whose image is named COMP, or that compose started as its
+# service COMP. One name per line.
+container_candidates() { # comp
+  local comp=$1 name image service
+  while IFS= read -r name; do
+    [ -n "$name" ] || continue
+    image=$("$DOCKER" inspect --type container --format '{{.Config.Image}}' "$name" 2>/dev/null || true)
+    service=$("$DOCKER" inspect --type container --format \
+      '{{index .Config.Labels "com.docker.compose.service"}}' "$name" 2>/dev/null || true)
+    # registry.example:5000/owner/name:tag@digest -> name
+    image=${image%%@*}
+    image=${image##*/}
+    image=${image%%:*}
+    if [ "$image" = "$comp" ] || [ "$service" = "$comp" ]; then
+      printf '%s\n' "$name"
+    fi
+  done < <(all_containers)
+}
+
+# Which container runs COMP: the one with the usual name, else the only one
+# that looks like it. Several candidates: ask, or stop and say how to choose.
+# Prints the name, or nothing when there is none.
+find_container() { # comp usual-name
+  local comp=$1 usual=$2 cands=() c
+  if container_exists "$usual"; then
+    printf '%s' "$usual"
+    return 0
+  fi
+  while IFS= read -r c; do
+    [ -z "$c" ] || cands+=("$c")
+  done < <(container_candidates "$comp")
+  case ${#cands[@]} in
+    0) return 0 ;;
+    1)
+      printf '%s' "${cands[0]}"
+      return 0
+      ;;
+  esac
+  if [ -t 0 ] && [ -t 2 ]; then
+    local answer
+    printf 'Several containers look like %s:\n' "$comp" >&2
+    printf '  %s\n' "${cands[@]}" >&2
+    read -r -p "Which one? " answer
+    for c in "${cands[@]}"; do
+      if [ "$c" = "$answer" ]; then
+        printf '%s' "$c"
+        return 0
+      fi
+    done
+    die "\"$answer\" is not one of them"
+  fi
+  die "several containers look like $comp (${cands[*]}); name one with --$comp-container NAME"
+}
 
 # A path must fit on one line of the manifest.
 check_path_chars() {
@@ -331,7 +399,11 @@ docker_component_paths() { # component container
 
   local image
   image=$("$DOCKER" inspect --type container --format '{{.Config.Image}}' "$name" 2>/dev/null || true)
-  [ -z "$image" ] || MANIFEST_LINES+=("image${TAB}$comp${TAB}$image")
+  if [ "$comp" = extra ]; then
+    MANIFEST_LINES+=("container${TAB}$name${TAB}${image:--}")
+  elif [ -n "$image" ]; then
+    MANIFEST_LINES+=("image${TAB}$comp${TAB}$image")
+  fi
 }
 
 # Paths named in a natively installed headscale's config that lie outside the
@@ -378,8 +450,13 @@ resolve_component() { # name spec default-container default-unit default-paths..
   local -n upaths=$upaths_name
 
   if [ "$spec" = auto ]; then
-    if docker_ok && container_exists "$dcontainer"; then
-      spec="docker:$dcontainer"
+    local found=""
+    if docker_ok; then
+      found=$(find_container "$comp" "$dcontainer")
+    fi
+    if [ -n "$found" ]; then
+      spec="docker:$found"
+      [ "$found" = "$dcontainer" ] || say "  $comp: runs in the container \"$found\""
     elif [ -n "$dunit" ] && unit_exists "$dunit"; then
       spec="systemd:$dunit"
     elif [ ${#upaths[@]} -gt 0 ]; then
@@ -388,7 +465,8 @@ resolve_component() { # name spec default-container default-unit default-paths..
       spec="paths"
     else
       spec="none"
-      say "  $comp: not found on this machine (no container \"$dcontainer\"${dunit:+, no unit \"$dunit\"}); left out"
+      say "  $comp: not found on this machine (no container that runs it${dunit:+, no unit \"$dunit\"}); left out"
+      say "    if it runs in a container here, name it with --$comp-container NAME"
     fi
   fi
 
@@ -574,11 +652,20 @@ do_backup() {
   say "Looking for what to back up"
   resolve_component headscale "$HS_SPEC" headscale headscale /etc/headscale /var/lib/headscale
   resolve_component head-control "$HC_SPEC" head-control ""
-  local p
+  local p c
+  for c in ${EXTRA_CONTAINERS[@]+"${EXTRA_CONTAINERS[@]}"}; do
+    docker_ok || die "docker is not available, but --container $c asks for it"
+    container_exists "$c" || die "there is no container \"$c\" (the containers here: $(all_containers | tr '\n' ' '))"
+    if [ "$c" = "${TARGET[headscale]:-}" ] || [ "$c" = "${TARGET[head-control]:-}" ]; then
+      continue # already taken as one of the two services
+    fi
+    docker_component_paths extra "$c"
+    say "  also the container \"$c\" (copied while it runs)"
+  done
   for p in ${INCLUDES[@]+"${INCLUDES[@]}"}; do
     add_path extra path "$p"
   done
-  [ ${#P_SOURCE[@]} -gt 0 ] || die "nothing to back up: neither headscale nor Head-Control was found, and nothing was named with --include"
+  [ ${#P_SOURCE[@]} -gt 0 ] || die "nothing to back up: neither headscale nor Head-Control was found, and nothing was named with --container or --include"
 
   if [ -n "${KIND[headscale]:-}" ] && uses_postgres; then
     if [ "$DB_EXTERNAL" -eq 0 ]; then
@@ -669,6 +756,7 @@ M_PATHS=()      # "id<TAB>component<TAB>type<TAB>kind<TAB>source<TAB>volume"
 M_VLABELS=()    # "volume<TAB>key<TAB>value"
 M_COMPOSEDIRS=()
 M_IMAGES=()
+M_XCONTAINERS=() # "name<TAB>image": other containers taken along
 
 open_archive() {
   [ -f "$ARCHIVE" ] || die "there is no file $ARCHIVE"
@@ -707,6 +795,7 @@ open_archive() {
       vlabel) M_VLABELS+=("$b$TAB$c$TAB$d") ;;
       composedir) M_COMPOSEDIRS+=("$b$TAB$c") ;;
       image) M_IMAGES+=("$b$TAB$c") ;;
+      container) M_XCONTAINERS+=("$b$TAB$c") ;;
     esac
   done <"$WORK/stage/manifest.tsv"
   [ ${#M_PATHS[@]} -gt 0 ] || die "the archive holds nothing"
@@ -735,6 +824,10 @@ print_contents() {
       systemd) say "Service:  $n — systemd unit \"$t\"" ;;
       *) say "Service:  $n" ;;
     esac
+  done
+  for line in ${M_XCONTAINERS[@]+"${M_XCONTAINERS[@]}"}; do
+    IFS=$TAB read -r n t <<<"$line"
+    say "Also:     container \"$n\"$([ "$t" = - ] || printf ', image %s' "$t") (copied while it ran)"
   done
   for line in ${M_NOTES[@]+"${M_NOTES[@]}"}; do say "Note:     $line"; done
   say "Contents:"
@@ -921,6 +1014,22 @@ do_restore() {
     start_stopped
   else
     STOPPED=()
+  fi
+
+  # Other containers were not stopped. One that is running still holds the
+  # files from before; a restart makes it take the restored ones.
+  if wanted extra; then
+    for line in ${M_XCONTAINERS[@]+"${M_XCONTAINERS[@]}"}; do
+      IFS=$TAB read -r n t <<<"$line"
+      if docker_ok && container_exists "$n"; then
+        if [ "$NO_START" -eq 0 ]; then
+          say "  restarting $n"
+          "$DOCKER" restart "$n" >/dev/null || warn "could not restart $n — restart it by hand"
+        fi
+      else
+        missing+=("$n")
+      fi
+    done
   fi
 
   say ""
