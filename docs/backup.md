@@ -22,8 +22,25 @@ It needs `bash`, `tar` and, for encryption, `gpg` (package `gnupg`), which most 
 curl -fsSLO https://raw.githubusercontent.com/Panagiotis1226/Head-Control/main/deploy/backup/head-control-backup.sh
 chmod +x head-control-backup.sh
 
-sudo ./head-control-backup.sh backup --out /root/backups
+sudo ./head-control-backup.sh
 ```
+
+Run like that, without anything after its name, it asks what you want to do — make a backup, see
+what a backup would take, look into a backup file, restore one — and then asks the few things it
+needs: where to write the file, which other containers to take along, a passphrase. At the end it
+prints the command that does the same again without questions, for a scheduled backup.
+
+The same steps as commands:
+
+```bash
+sudo ./head-control-backup.sh plan                      # what would be taken; changes nothing
+sudo ./head-control-backup.sh backup --out /root/backups
+sudo ./head-control-backup.sh list FILE
+sudo ./head-control-backup.sh restore FILE
+```
+
+`./head-control-backup.sh help` is one screen; `help backup`, `help restore`, `help examples` and
+`help all` go into detail.
 
 It finds the container headscale runs in and the one Head-Control runs in by their images, whatever
 they are called (failing that, a systemd service named `headscale`), lists what it will copy, asks
@@ -144,7 +161,7 @@ sudo ./head-control-backup.sh backup --database-external --include /root/headsca
 
 After a restore, load the dump with `pg_restore` before starting headscale.
 
-`./head-control-backup.sh --help` lists every option.
+`./head-control-backup.sh help all` lists every option.
 
 ### Only restore archives you made
 
