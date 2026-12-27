@@ -128,7 +128,8 @@ misconfiguration fails loudly with an explanation, not silently.
 ```bash
 curl -fsSLO https://raw.githubusercontent.com/Panagiotis1226/Head-Control/main/deploy/backup/head-control-backup.sh
 chmod +x head-control-backup.sh
-sudo ./head-control-backup.sh backup --out /root/backups     # one encrypted archive
+sudo ./head-control-backup.sh                                # asks what to do, step by step
+sudo ./head-control-backup.sh backup --out /root/backups     # or directly: one encrypted archive
 sudo ./head-control-backup.sh restore /root/backups/<archive>
 ```
 

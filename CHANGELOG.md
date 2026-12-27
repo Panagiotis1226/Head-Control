@@ -13,6 +13,11 @@ All notable changes to Head-Control are documented here. The format follows
   NAME` say which.
 - **`--container NAME`** takes another container along, such as a reverse proxy: its volumes,
   mounted files and compose file. It is copied while it runs and restarted after a restore.
+- **The backup script guides you.** Run without arguments it shows a menu — make a backup, show
+  what one would take, look into a file, restore — and asks for what it needs, offering the other
+  containers and the backup files it finds. `plan` shows what a backup would take and changes
+  nothing. Help is one screen, with `help backup`, `help restore`, `help examples` and `help all`
+  behind it. A guided backup ends with the command that repeats it without questions.
 
 ## [0.2.4] — 2026-12-26
 

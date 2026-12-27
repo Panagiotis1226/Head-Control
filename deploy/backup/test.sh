@@ -353,6 +353,96 @@ refute "…and leaves the other alone" grep -q 'stop head-control-head-control-1
 unset HEAD_CONTROL_BACKUP_DOCKER FAKE_DOCKER_STATE
 
 # ---------------------------------------------------------------------------
+# 5c. Help, the plan, and the guided way (answers come from a pipe here).
+# ---------------------------------------------------------------------------
+G="$T/g"
+SG="$G/state"
+mkdir -p "$SG/containers" "$SG/volumes" "$G/hs-etc" "$G/hc-data" "$G/caddy" "$G/backups"
+export FAKE_DOCKER_STATE="$SG"
+export HEAD_CONTROL_BACKUP_DOCKER="$D/bin/docker"
+gcontainer() { # name image mount-source
+  mkdir -p "$SG/containers/$1"
+  echo true >"$SG/containers/$1/running"
+  echo "$2" >"$SG/containers/$1/image"
+  printf 'bind%s%s%s\n' "$US" "$US" "$3" >"$SG/containers/$1/mounts"
+}
+printf 'hs\n' >"$G/hs-etc/config.yaml"
+printf 'hc\n' >"$G/hc-data/headcontrol.db"
+printf 'example.org { }\n' >"$G/caddy/Caddyfile"
+gcontainer headscale "headscale/headscale:0.29.9" "$G/hs-etc"
+gcontainer stack-head-control-1 "ghcr.io/panagiotis1226/head-control:latest" "$G/hc-data"
+gcontainer caddy "caddy:2" "$G/caddy"
+
+if "$SCRIPT" </dev/null >"$G/noargs.out" 2>&1; then
+  fail "without arguments and nobody to ask, it does nothing"
+else
+  ok "without arguments and nobody to ask, it does nothing"
+fi
+check "…and shows the short help" grep -q 'asks what you want to do' "$G/noargs.out"
+check "the short help fits one screen" test "$("$SCRIPT" --help | wc -l)" -le 24
+check "help backup explains a backup" sh -c "'$SCRIPT' help backup | grep -q 'What it takes'"
+check "backup --help is the same page" sh -c "'$SCRIPT' backup --help | grep -q 'What it takes'"
+check "help restore says nothing is deleted" sh -c "'$SCRIPT' help restore | grep -q 'Nothing is deleted'"
+check "help examples has a cron line" sh -c "'$SCRIPT' help examples | grep -q 'passphrase-file'"
+check "help all lists every option" sh -c "'$SCRIPT' help all | grep -q -- '--database-external'"
+if "$SCRIPT" bakcup >"$G/typo.out" 2>&1; then
+  fail "a mistyped command is refused"
+else
+  ok "a mistyped command is refused"
+fi
+check "…with the list of commands" grep -q 'there is no command "bakcup"' "$G/typo.out"
+
+# plan: says what would happen and touches nothing.
+: >"$SG/log"
+"$SCRIPT" plan --out "$G/backups" --container caddy >"$G/plan.out" 2>&1 || { cat "$G/plan.out"; fail "plan runs"; }
+check "plan names what would be copied" grep -q "$G/hs-etc" "$G/plan.out"
+check "plan names the other container" grep -q "$G/caddy" "$G/plan.out"
+check "plan says what would be stopped" grep -q 'would stop head-control headscale' "$G/plan.out"
+check "plan ends with the command to run" grep -q -- "backup --out $G/backups --container caddy" "$G/plan.out"
+check "plan stops nothing" test ! -s "$SG/log"
+check "plan writes nothing" test -z "$(find "$G/backups" -type f)"
+
+# The guided way: menu → backup → where → which others → go → passphrase.
+: >"$SG/log"
+printf '1\n%s\ncaddy\ny\nguided passphrase 1\nguided passphrase 1\n' "$G/backups" |
+  HEAD_CONTROL_BACKUP_ASSUME_TTY=1 "$SCRIPT" >"$G/guided.out" 2>&1 || { cat "$G/guided.out"; fail "guided backup runs"; }
+GARCH=$(newest "$G/backups" 'head-control-backup-*.tar.gz.gpg')
+check "the guided backup writes an encrypted file where it was told" test -s "$GARCH"
+check "it shows the menu" grep -q '1) Make a backup' "$G/guided.out"
+check "it names the other containers it found" grep -q 'Other containers on this machine: caddy' "$G/guided.out"
+check "it ends with what to do next" grep -q 'copy that file off this server' "$G/guided.out"
+check "it prints the same command for next time" grep -q -- "backup --out $G/backups --head-control-container stack-head-control-1 --container caddy" "$G/guided.out"
+echo 'guided passphrase 1' >"$G/pw"
+check "the guided backup took the other container" sh -c "'$SCRIPT' list '$GARCH' --passphrase-file '$G/pw' | grep -q '$G/caddy'"
+
+# Saying no at the last question changes nothing.
+: >"$SG/log"
+rm -rf "$G/none"
+if printf '1\n%s\n\nn\n' "$G/none" | HEAD_CONTROL_BACKUP_ASSUME_TTY=1 "$SCRIPT" >"$G/no.out" 2>&1; then
+  fail "answering no stops the backup"
+else
+  ok "answering no stops the backup"
+fi
+check "…before anything is stopped or written" test ! -s "$SG/log" -a ! -e "$G/none"
+check "quitting the menu does nothing" sh -c "printf 'q\n' | HEAD_CONTROL_BACKUP_ASSUME_TTY=1 '$SCRIPT' | grep -q 'Nothing was done'"
+
+# Restore without a file name: the script offers the files it finds.
+printf 'changed\n' >"$G/hs-etc/config.yaml"
+printf '1\nguided passphrase 1\nyes\n' |
+  HEAD_CONTROL_BACKUP_ASSUME_TTY=1 "$SCRIPT" restore --out "$G/backups" >"$G/grestore.out" 2>&1 || { cat "$G/grestore.out"; fail "guided restore runs"; }
+check "it lists the backup files to choose from" grep -q "1) $GARCH" "$G/grestore.out"
+check "the chosen file is restored" grep -q '^hs$' "$G/hs-etc/config.yaml"
+printf 'changed\n' >"$G/hs-etc/config.yaml"
+printf '1\nguided passphrase 1\nno\n' |
+if   HEAD_CONTROL_BACKUP_ASSUME_TTY=1 "$SCRIPT" restore --out "$G/backups" >"$G/grestore2.out" 2>&1; then
+  fail "not typing yes stops a restore"
+else
+  ok "not typing yes stops a restore"
+fi
+check "…and leaves the files alone" grep -q changed "$G/hs-etc/config.yaml"
+unset HEAD_CONTROL_BACKUP_DOCKER FAKE_DOCKER_STATE
+
+# ---------------------------------------------------------------------------
 # 6. A directory that is itself a mount point cannot be renamed.
 # ---------------------------------------------------------------------------
 M="$T/m"

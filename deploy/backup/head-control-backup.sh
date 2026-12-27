@@ -7,11 +7,13 @@
 # a tailnet live in headscale's own files. Only a copy of those files brings a
 # tailnet back with its machines still registered and its keys still valid.
 #
-#   sudo ./head-control-backup.sh backup  --out /root/backups
-#   sudo ./head-control-backup.sh list    ARCHIVE
-#   sudo ./head-control-backup.sh restore ARCHIVE
+#   sudo ./head-control-backup.sh            asks what to do, step by step
+#   sudo ./head-control-backup.sh backup     make an archive
+#   sudo ./head-control-backup.sh plan       show what a backup would take
+#   sudo ./head-control-backup.sh list FILE  show what an archive holds
+#   sudo ./head-control-backup.sh restore FILE
 #
-# See docs/backup.md, or run it with --help.
+# "help" explains each of them; docs/backup.md has the whole story.
 
 set -euo pipefail
 
@@ -20,22 +22,139 @@ PROG=$(basename "$0")
 TAB=$'\t'
 US=$'\x1f' # separates fields that may be empty (docker's answers)
 
-usage() {
+# ---- help ------------------------------------------------------------------
+
+help_short() {
   cat <<EOF
 $PROG — back up and restore headscale + Head-Control
 
-Usage:
-  $PROG backup  [options]            make an archive
-  $PROG list    ARCHIVE [options]    show what an archive holds
-  $PROG restore ARCHIVE [options]    put an archive back
+  sudo ./$PROG                  asks what you want to do, step by step
+  sudo ./$PROG backup           make a backup (one encrypted file)
+  sudo ./$PROG plan             show what a backup would take; changes nothing
+  sudo ./$PROG list FILE        show what a backup file holds
+  sudo ./$PROG restore FILE     put a backup back
 
-What is backed up
-  headscale      everything the service keeps on disk (database, private keys,
-                 config, policy file, DNS records)
-  head-control   its data directory (history, audit log, labels)
+New here? Run it without anything after its name and answer the questions.
+
+More help:
+  $PROG help backup      what a backup takes, and its options
+  $PROG help restore     what a restore does, and its options
+  $PROG help examples    ready-made command lines
+  $PROG help all         every option
+EOF
+}
+
+help_backup() {
+  cat <<EOF
+$PROG backup — make a backup
+
+What it does
+  1. finds headscale and Head-Control on this machine
+  2. shows the files and folders it will copy
+  3. asks for a passphrase (twice)
+  4. stops both for the few seconds the copy takes, then starts them again
+  5. writes one file: head-control-backup-<host>-<time>.tar.gz.gpg
+
+What it takes
+  headscale      its database, private keys, config, policy file, DNS records
+  head-control   its data (history, audit log, labels)
   compose        the compose file(s) and .env of containers started by compose
-  extra          other containers named with --container, and anything
-                 named with --include
+  extra          other containers and files you name (see below)
+
+Options
+  --out DIR                      where the file is written (default: here)
+  --container NAME               take another container along, for example a
+                                 reverse proxy. Repeatable. It keeps running.
+  --include PATH                 take another file or folder along. Repeatable.
+  --headscale-container NAME     if headscale's container is not found by itself
+  --head-control-container NAME  the same for Head-Control
+  --passphrase-file FILE         read the passphrase from a file (for cron);
+                                 or set HEAD_CONTROL_BACKUP_PASSPHRASE
+  --no-encrypt                   write a plain .tar.gz (not recommended: the
+                                 file holds headscale's private key)
+  --no-stop                      copy while the services run
+
+Not sure what it will take? "$PROG plan" shows it and changes nothing.
+Headscale without Docker, or other special cases: "$PROG help all".
+EOF
+}
+
+help_restore() {
+  cat <<EOF
+$PROG restore FILE — put a backup back
+
+What it does
+  1. asks for the passphrase and shows what the file holds
+  2. shows where each part will go on this machine
+  3. asks you to type "yes"
+  4. stops the services, puts the files back, starts the services
+
+Afterwards the machines of the tailnet are still registered and the keys are
+still valid, because headscale has its own files back.
+
+Nothing is deleted. Whatever is on disk before is moved aside under the name
+NAME.before-restore-<time>; the script lists those at the end. Remove them
+once everything works.
+
+On a new server: install Docker, run the restore, then run the line it prints
+(cd <folder> && docker compose up -d), and point headscale's name at the new
+server.
+
+Options
+  --only PART              restore one part: headscale | head-control |
+                           compose | extra. Repeatable.
+  --yes                    do not ask for the "yes" (for scripts)
+  --no-start               leave the services stopped afterwards
+  --passphrase-file FILE   read the passphrase from a file
+  --no-encrypt             the file is a plain .tar.gz
+
+"$PROG list FILE" shows what a file holds without changing anything.
+EOF
+}
+
+help_examples() {
+  cat <<EOF
+$PROG — examples
+
+  # the usual backup
+  sudo ./$PROG backup --out /root/backups
+
+  # with the reverse proxy's container too
+  sudo ./$PROG backup --out /root/backups --container caddy
+
+  # see first what would be taken
+  sudo ./$PROG plan --container caddy
+
+  # every night at 03:17, without questions (/etc/cron.d/head-control-backup)
+  17 3 * * * root /usr/local/bin/$PROG backup --out /root/backups --passphrase-file /root/.head-control-backup-passphrase
+
+  # look into a backup, then restore it
+  sudo ./$PROG list /root/backups/head-control-backup-....tar.gz.gpg
+  sudo ./$PROG restore /root/backups/head-control-backup-....tar.gz.gpg
+
+  # restore only Head-Control's own data
+  sudo ./$PROG restore FILE --only head-control
+
+  # containers the script does not recognise by itself
+  sudo ./$PROG backup --headscale-container my-hs --head-control-container my-ui
+
+  # headscale installed as a service, files in other places
+  sudo ./$PROG backup --headscale systemd:headscale \
+       --headscale-path /opt/headscale/etc --headscale-path /opt/headscale/data
+EOF
+}
+
+help_all() {
+  cat <<EOF
+$PROG — every option
+
+Commands
+  (none)            ask what to do, step by step
+  backup            make a backup
+  plan              show what a backup would take; changes nothing
+  list FILE         show what a backup file holds
+  restore FILE      put a backup back
+  help [TOPIC]      backup | restore | examples | all
 
 Where the two services are (default: found automatically — a container is
 recognised by its image, whatever it is called; else a unit "headscale")
@@ -81,6 +200,20 @@ moved aside as NAME.before-restore-<time>, and listed at the end.
 EOF
 }
 
+show_help() { # topic
+  case "${1:-}" in
+    "") help_short ;;
+    backup | plan) help_backup ;;
+    restore | list) help_restore ;;
+    examples | example) help_examples ;;
+    all | options) help_all ;;
+    *)
+      help_short
+      printf '\n(there is no help page "%s")\n' "$1"
+      ;;
+  esac
+}
+
 say() { printf '%s\n' "$*"; }
 warn() { printf '%s: warning: %s\n' "$PROG" "$*" >&2; }
 die() {
@@ -92,7 +225,9 @@ die() {
 
 CMD=""
 ARCHIVE=""
+GUIDED=0 # 1 when the script is asking its way through
 OUT_DIR="."
+OUT_DIR_SET=0
 HS_SPEC="auto"
 HC_SPEC="auto"
 HS_PATHS=()
@@ -114,22 +249,34 @@ ONLY=()
 need_arg() { [ $# -ge 2 ] || die "$1 needs a value"; }
 
 parse_args() {
-  [ $# -ge 1 ] || {
-    usage
+  if [ $# -eq 0 ]; then
+    if interactive; then
+      CMD=menu
+      return 0
+    fi
+    help_short
     exit 1
-  }
+  fi
   case "$1" in
-    backup | restore | list) CMD=$1 ;;
-    -h | --help | help)
-      usage
+    backup | restore | list | plan) CMD=$1 ;;
+    -h | --help)
+      help_short
       exit 0
       ;;
-    *) die "unknown command \"$1\" (backup, restore or list; --help explains)" ;;
+    help)
+      show_help "${2:-}"
+      exit 0
+      ;;
+    *)
+      printf '%s: there is no command "%s"\n\n' "$PROG" "$1" >&2
+      help_short >&2
+      exit 1
+      ;;
   esac
   shift
   while [ $# -gt 0 ]; do
     case "$1" in
-      --out) need_arg "$@"; OUT_DIR=$2; shift 2 ;;
+      --out) need_arg "$@"; OUT_DIR=$2; OUT_DIR_SET=1; shift 2 ;;
       --headscale) need_arg "$@"; HS_SPEC=$2; shift 2 ;;
       --head-control) need_arg "$@"; HC_SPEC=$2; shift 2 ;;
       --headscale-container) need_arg "$@"; HS_SPEC="docker:$2"; shift 2 ;;
@@ -150,10 +297,10 @@ parse_args() {
       --database-external) DB_EXTERNAL=1; shift ;;
       --yes | -y) ASSUME_YES=1; shift ;;
       -h | --help)
-        usage
+        show_help "$CMD"
         exit 0
         ;;
-      -*) die "unknown option $1 (--help lists them)" ;;
+      -*) die "there is no option $1 (\"$PROG help $CMD\" lists them)" ;;
       *)
         [ -z "$ARCHIVE" ] || die "unexpected argument \"$1\""
         ARCHIVE=$1
@@ -162,8 +309,14 @@ parse_args() {
     esac
   done
   case "$CMD" in
-    backup) [ -z "$ARCHIVE" ] || die "backup takes no archive name; use --out DIR" ;;
-    *) [ -n "$ARCHIVE" ] || die "$CMD needs the archive: $PROG $CMD ARCHIVE" ;;
+    backup | plan) [ -z "$ARCHIVE" ] || die "$CMD takes no file name; --out DIR says where a backup is written" ;;
+    *)
+      if [ -z "$ARCHIVE" ]; then
+        # Asked on a terminal, a missing file name is a question, not an error.
+        interactive || die "$CMD needs the backup file: $PROG $CMD FILE"
+        GUIDED=1
+      fi
+      ;;
   esac
   local o
   for o in ${ONLY[@]+"${ONLY[@]}"}; do
@@ -177,6 +330,39 @@ parse_args() {
 # ---- small helpers ---------------------------------------------------------
 
 have() { command -v "$1" >/dev/null 2>&1; }
+
+# Is someone there to answer questions? (The variable is for the tests.)
+interactive() {
+  [ -n "${HEAD_CONTROL_BACKUP_ASSUME_TTY:-}" ] || { [ -t 0 ] && [ -t 1 ]; }
+}
+
+ANSWER=""
+ask() { # question [default] -> ANSWER
+  local question=$1 default=${2:-} answer=""
+  # A question keeps its question mark; anything else gets a colon.
+  local mark=":"
+  case "$question" in *\?) mark="" ;; esac
+  if [ -n "$default" ]; then
+    printf '%s [%s]%s ' "$question" "$default" "$mark"
+  else
+    printf '%s%s ' "$question" "$mark"
+  fi
+  IFS= read -r answer || answer=""
+  ANSWER=${answer:-$default}
+}
+
+ask_yes() { # question default(y|n) -> true for yes
+  local question=$1 default=$2 hint="y/N"
+  [ "$default" != y ] || hint="Y/n"
+  while :; do
+    ask "$question ($hint)?" ""
+    case "${ANSWER:-$default}" in
+      y | Y | yes | Yes | YES) return 0 ;;
+      n | N | no | No | NO) return 1 ;;
+    esac
+    say "  please answer y or n"
+  done
+}
 
 DOCKER=${HEAD_CONTROL_BACKUP_DOCKER:-docker}
 
@@ -231,11 +417,12 @@ find_container() { # comp usual-name
       return 0
       ;;
   esac
-  if [ -t 0 ] && [ -t 2 ]; then
+  if interactive; then
     local answer
     printf 'Several containers look like %s:\n' "$comp" >&2
     printf '  %s\n' "${cands[@]}" >&2
-    read -r -p "Which one? " answer
+    printf 'Which one? ' >&2
+    IFS= read -r answer || answer=""
     for c in "${cands[@]}"; do
       if [ "$c" = "$answer" ]; then
         printf '%s' "$c"
@@ -592,14 +779,20 @@ read_passphrase() { # confirm(0|1)
   elif [ -n "${HEAD_CONTROL_BACKUP_PASSPHRASE:-}" ]; then
     PASSPHRASE=$HEAD_CONTROL_BACKUP_PASSPHRASE
   else
-    [ -t 0 ] || die "no passphrase: use --passphrase-file FILE or HEAD_CONTROL_BACKUP_PASSPHRASE (or --no-encrypt for a plain archive)"
+    interactive || die "no passphrase: use --passphrase-file FILE or HEAD_CONTROL_BACKUP_PASSPHRASE (or --no-encrypt for a plain archive)"
     local again
-    IFS= read -rs -p "Passphrase for the archive: " PASSPHRASE
+    if [ "$confirm" -eq 1 ]; then
+      say "Choose a passphrase for the backup. It is not shown while you type."
+      say "Without it the backup cannot be restored, so keep it somewhere else too."
+    fi
+    printf 'Passphrase: '
+    IFS= read -rs PASSPHRASE || PASSPHRASE=""
     printf '\n'
     if [ "$confirm" -eq 1 ]; then
-      IFS= read -rs -p "Once more: " again
+      printf 'Once more: '
+      IFS= read -rs again || again=""
       printf '\n'
-      [ "$PASSPHRASE" = "$again" ] || die "the two passphrases differ"
+      [ "$PASSPHRASE" = "$again" ] || die "the two passphrases differ; nothing was written"
     fi
   fi
   [ -n "$PASSPHRASE" ] || die "the passphrase is empty"
@@ -634,16 +827,13 @@ is_encrypted() { # archive
 
 # ---- backup ----------------------------------------------------------------
 
-do_backup() {
+need_root() { # what for
   [ "$(id -u)" -eq 0 ] || [ -n "${HEAD_CONTROL_BACKUP_ALLOW_NON_ROOT:-}" ] ||
-    die "run this as root (sudo): the files belong to other users and their owners must be kept"
-  have tar || die "tar is not installed"
-  [ -d "$OUT_DIR" ] || mkdir -p "$OUT_DIR" || die "cannot create $OUT_DIR"
-  OUT_DIR=$(cd "$OUT_DIR" && pwd)
-  if [ "$NO_ENCRYPT" -eq 0 ]; then
-    have gpg || die "gpg is not installed (install gnupg, or use --no-encrypt for a plain archive)"
-  fi
+    die "run this with sudo: $1"
+}
 
+# Works out what a backup takes — which services, which files — and prints it.
+find_what_to_back_up() {
   STOP_CMD[headscale]=$HS_STOP_CMD
   START_CMD[headscale]=$HS_START_CMD
   STOP_CMD[head-control]=$HC_STOP_CMD
@@ -679,6 +869,82 @@ do_backup() {
     printf '  %-12s %s%s\n' "${P_COMPONENT[$i]}" "${P_SOURCE[$i]}" \
       "$([ "${P_TYPE[$i]}" = volume ] && printf '  (volume %s)' "${P_VOLUME[$i]}")"
   done
+}
+
+# The command line that does what was just worked out, without questions.
+same_again() {
+  local args=(backup --out "$OUT_DIR") c p
+  # A container with the usual name is found without being named.
+  case "$HS_SPEC" in
+    auto | docker:headscale) ;;
+    docker:*) args+=(--headscale-container "${HS_SPEC#docker:}") ;;
+    *) args+=(--headscale "$HS_SPEC") ;;
+  esac
+  case "$HC_SPEC" in
+    auto | docker:head-control) ;;
+    docker:*) args+=(--head-control-container "${HC_SPEC#docker:}") ;;
+    *) args+=(--head-control "$HC_SPEC") ;;
+  esac
+  for p in ${HS_PATHS[@]+"${HS_PATHS[@]}"}; do args+=(--headscale-path "$p"); done
+  for p in ${HC_PATHS[@]+"${HC_PATHS[@]}"}; do args+=(--head-control-path "$p"); done
+  for c in ${EXTRA_CONTAINERS[@]+"${EXTRA_CONTAINERS[@]}"}; do args+=(--container "$c"); done
+  for p in ${INCLUDES[@]+"${INCLUDES[@]}"}; do args+=(--include "$p"); done
+  [ "$NO_STOP" -eq 0 ] || args+=(--no-stop)
+  [ "$NO_ENCRYPT" -eq 0 ] || args+=(--no-encrypt)
+  [ "$DB_EXTERNAL" -eq 0 ] || args+=(--database-external)
+  printf 'sudo ./%s' "$PROG"
+  printf ' %q' "${args[@]}"
+  printf '\n'
+}
+
+# plan: what a backup would do, without doing any of it.
+do_plan() {
+  find_what_to_back_up
+  say ""
+  local comp stops=()
+  for comp in head-control headscale; do
+    case "${KIND[$comp]:-}" in
+      docker | systemd) stops+=("$comp") ;;
+      cmd) [ -z "${STOP_CMD[$comp]:-}" ] || stops+=("$comp") ;;
+    esac
+  done
+  if [ "$NO_STOP" -eq 1 ] || [ ${#stops[@]} -eq 0 ]; then
+    say "A backup would copy these while everything keeps running."
+  else
+    say "A backup would stop ${stops[*]} for the few seconds the copy takes, then start them again."
+  fi
+  if [ "$(id -u)" -eq 0 ]; then
+    local total
+    total=$(du -sch -- "${P_SOURCE[@]}" 2>/dev/null | tail -n 1 | cut -f1)
+    [ -z "$total" ] || say "Size before compression: about $total."
+  fi
+  if [ "$NO_ENCRYPT" -eq 0 ]; then
+    say "The file would be encrypted with a passphrase you choose."
+  else
+    say "The file would NOT be encrypted (--no-encrypt)."
+  fi
+  say ""
+  say "Nothing was changed. To make this backup:"
+  printf '  '
+  same_again
+}
+
+do_backup() {
+  need_root "the files belong to other users, and their owners must be kept"
+  have tar || die "tar is not installed"
+  if [ "$NO_ENCRYPT" -eq 0 ]; then
+    have gpg || die "gpg is not installed (install it with: apt install gnupg — or use --no-encrypt for a plain file)"
+  fi
+
+  find_what_to_back_up
+
+  if [ "$GUIDED" -eq 1 ]; then
+    say ""
+    ask_yes "Make this backup now? headscale and Head-Control stop for a few seconds" y || die "nothing was changed"
+  fi
+
+  [ -d "$OUT_DIR" ] || mkdir -p "$OUT_DIR" || die "cannot create $OUT_DIR"
+  OUT_DIR=$(cd "$OUT_DIR" && pwd)
 
   if [ "$NO_ENCRYPT" -eq 0 ]; then
     read_passphrase 1
@@ -742,7 +1008,16 @@ do_backup() {
   if [ "$NO_ENCRYPT" -eq 0 ]; then
     say "It is encrypted. Without the passphrase it cannot be restored — keep the passphrase somewhere else than the archive."
   fi
-  say "Check it with: $PROG list $out"
+  say "Check it with: sudo ./$PROG list $out"
+  if [ "$GUIDED" -eq 1 ]; then
+    say ""
+    say "What to do next:"
+    say "  - copy that file off this server; a backup kept only here is lost with it"
+    say "  - the same backup again, without questions:"
+    printf '      '
+    same_again
+    say "  - to put it back one day: sudo ./$PROG restore $out"
+  fi
 }
 
 # ---- reading an archive ----------------------------------------------------
@@ -840,7 +1115,49 @@ print_contents() {
   done
 }
 
+# The backup files lying around, newest first.
+archives_here() {
+  local d seen=""
+  for d in "$OUT_DIR" . /root/backups; do
+    [ -d "$d" ] || continue
+    d=$(cd "$d" && pwd)
+    case " $seen " in *" $d "*) continue ;; esac
+    seen="$seen $d"
+    find "$d" -maxdepth 1 -type f -name 'head-control-backup-*.tar.gz*' -printf '%T@\t%p\n' 2>/dev/null
+  done | sort -rn | cut -f2-
+}
+
+# Asks which backup file is meant.
+pick_archive() {
+  local files=() f i=0
+  while IFS= read -r f; do
+    [ -z "$f" ] || files+=("$f")
+  done < <(archives_here)
+  if [ ${#files[@]} -eq 0 ]; then
+    say "No backup files were found here or in /root/backups."
+    ask "The path of the backup file" ""
+  else
+    say "Backup files found, newest first:"
+    for f in "${files[@]}"; do
+      i=$((i + 1))
+      printf '  %d) %s  (%s)\n' "$i" "$f" "$(du -h "$f" 2>/dev/null | cut -f1)"
+    done
+    ask "Which one? A number, or the path of another file" "1"
+    case "$ANSWER" in
+      '' | *[!0-9]*) ;;
+      *)
+        if [ "$ANSWER" -ge 1 ] && [ "$ANSWER" -le ${#files[@]} ]; then
+          ANSWER=${files[$((ANSWER - 1))]}
+        fi
+        ;;
+    esac
+  fi
+  [ -n "$ANSWER" ] || die "no file was named"
+  ARCHIVE=$ANSWER
+}
+
 do_list() {
+  [ -n "$ARCHIVE" ] || pick_archive
   open_archive
   print_contents
 }
@@ -873,8 +1190,8 @@ create_volume() { # volume ; prints its mountpoint
 }
 
 do_restore() {
-  [ "$(id -u)" -eq 0 ] || [ -n "${HEAD_CONTROL_BACKUP_ALLOW_NON_ROOT:-}" ] ||
-    die "run this as root (sudo): the files are restored with their original owners"
+  need_root "the files are restored with their original owners"
+  [ -n "$ARCHIVE" ] || pick_archive
   open_archive
   print_contents
   say ""
@@ -949,10 +1266,9 @@ do_restore() {
     fi
   done
   if [ "$ASSUME_YES" -eq 0 ]; then
-    [ -t 0 ] || die "refusing to overwrite without a confirmation: add --yes"
-    local answer
-    read -r -p "Restore now? Type yes: " answer
-    [ "$answer" = yes ] || die "nothing was changed"
+    interactive || die "refusing to overwrite without a confirmation: add --yes"
+    ask "Restore now? Type yes to go ahead" ""
+    [ "$ANSWER" = yes ] || die "nothing was changed"
   fi
 
   stop_all
@@ -1051,6 +1367,79 @@ do_restore() {
   fi
 }
 
+# ---- the guided way --------------------------------------------------------
+
+guided_backup() {
+  GUIDED=1
+  local default_out=$OUT_DIR
+  if [ "$OUT_DIR_SET" -eq 0 ]; then
+    default_out=/root/backups
+    [ "$(id -u)" -eq 0 ] || default_out=$PWD
+  fi
+  ask "Where should the backup file be written?" "$default_out"
+  OUT_DIR=$ANSWER
+
+  # Other containers on this machine may belong to the installation too.
+  if docker_ok; then
+    local hs="" hc="" c others=()
+    case "$HS_SPEC" in auto) hs=$(find_container headscale headscale) ;; docker:*) hs=${HS_SPEC#docker:} ;; esac
+    case "$HC_SPEC" in auto) hc=$(find_container head-control head-control) ;; docker:*) hc=${HC_SPEC#docker:} ;; esac
+    # Asked once here, not a second time when the backup looks for them.
+    [ -z "$hs" ] || HS_SPEC="docker:$hs"
+    [ -z "$hc" ] || HC_SPEC="docker:$hc"
+    while IFS= read -r c; do
+      [ -n "$c" ] || continue
+      if [ "$c" = "$hs" ] || [ "$c" = "$hc" ]; then continue; fi
+      others+=("$c")
+    done < <(all_containers)
+    if [ ${#others[@]} -gt 0 ] && [ ${#EXTRA_CONTAINERS[@]} -eq 0 ]; then
+      say ""
+      say "headscale${hs:+ ($hs)} and Head-Control${hc:+ ($hc)} are taken in any case."
+      say "Other containers on this machine: ${others[*]}"
+      say "A reverse proxy or a VPN client that belongs to this installation is worth taking along."
+      ask "Which of them too? Names separated by spaces, or Enter for none" ""
+      local picked
+      read -r -a picked <<<"$ANSWER"
+      for c in ${picked[@]+"${picked[@]}"}; do
+        EXTRA_CONTAINERS+=("${c%,}")
+      done
+    fi
+  fi
+  say ""
+  do_backup
+}
+
+menu() {
+  cat <<EOF
+$PROG — back up and restore headscale + Head-Control
+
+  1) Make a backup
+  2) Show what a backup would take (changes nothing)
+  3) Look into a backup file
+  4) Restore a backup
+  5) Help
+  q) Quit
+
+EOF
+  ask "What would you like to do?" ""
+  say ""
+  case "$ANSWER" in
+    1 | backup) guided_backup ;;
+    2 | plan) do_plan ;;
+    3 | list)
+      GUIDED=1
+      do_list
+      ;;
+    4 | restore)
+      GUIDED=1
+      do_restore
+      ;;
+    5 | help | h | '?') help_short ;;
+    q | Q | quit | '') say "Nothing was done." ;;
+    *) die "\"$ANSWER\" is not one of the choices; nothing was done" ;;
+  esac
+}
+
 # ---- main ------------------------------------------------------------------
 
 parse_args "$@"
@@ -1059,7 +1448,9 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 case "$CMD" in
+  menu) menu ;;
   backup) do_backup ;;
+  plan) do_plan ;;
   list) do_list ;;
   restore) do_restore ;;
 esac
